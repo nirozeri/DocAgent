@@ -1,0 +1,31 @@
+node_modules/
+dist/
+build/
+*.tgz
+.docagent-state.json
+docagent-output/
+.docagent/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Infra
+infra/cdk.out/
+
+# Logs
+*.log
+build.log
+
+# Test output
+/tmp/
+.serena/
+.docagent-ci/
+.claude/settings.local.json
+.env
+.env.*

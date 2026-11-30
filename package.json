@@ -1,0 +1,67 @@
+{
+  "name": "docagent",
+  "version": "0.3.0",
+  "description": "Turn any codebase into layered docs for AI coding agents and people: AGENTS.md, llms.txt, a knowledge graph, a docs site and inline doc comments — kept up to date on every commit.",
+  "keywords": [
+    "documentation",
+    "docs",
+    "ai",
+    "llm",
+    "agents-md",
+    "llms-txt",
+    "code-documentation",
+    "knowledge-graph",
+    "ollama",
+    "bedrock",
+    "claude",
+    "openai",
+    "tree-sitter",
+    "cli"
+  ],
+  "license": "Apache-2.0",
+  "author": "Nir Ozeri",
+  "type": "module",
+  "bin": {
+    "docagent": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsup",
+    "dev": "tsx src/index.ts",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:integration": "vitest run tests/integration/mocked.test.ts",
+    "test:integration:real": "TEST_REAL_API=1 vitest run tests/integration/real-api.test.ts",
+    "test:all": "vitest run",
+    "lint": "tsc --noEmit && tsc -p tsconfig.test.json",
+    "prepublishOnly": "npm run lint && npm test && npm run build"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock": "^3.1152.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.600.0",
+    "chalk": "5.3.0",
+    "commander": "12.1.0",
+    "cosmiconfig": "9.0.0",
+    "ignore": "5.3.1",
+    "picomatch": "4.0.2",
+    "tree-sitter-wasms": "0.1.13",
+    "ts-morph": "^23.0.0",
+    "web-tree-sitter": "0.22.6",
+    "yaml": "2.4.5"
+  },
+  "devDependencies": {
+    "@types/node": "20.14.0",
+    "memfs": "4.9.3",
+    "tsup": "8.1.0",
+    "tsx": "4.15.0",
+    "typescript": "5.5.2",
+    "vitest": "1.6.0"
+  }
+}

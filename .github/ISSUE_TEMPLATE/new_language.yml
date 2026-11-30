@@ -1,0 +1,25 @@
+name: Language request
+description: Ask for (or offer to add) support for another programming language
+labels: [language, enhancement]
+body:
+  - type: input
+    id: language
+    attributes:
+      label: Language
+    validations:
+      required: true
+  - type: input
+    id: grammar
+    attributes:
+      label: tree-sitter grammar (if you know one)
+  - type: input
+    id: style
+    attributes:
+      label: Native doc-comment style
+      placeholder: e.g. /// for Rust, """docstrings""" for Python
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contribution
+      options:
+        - label: I'd like to help implement this

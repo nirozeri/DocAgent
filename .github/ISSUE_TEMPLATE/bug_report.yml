@@ -1,0 +1,39 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you ran, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      placeholder: docagent . --ai ollama --model qwen2.5-coder:7b
+  - type: input
+    id: version
+    attributes:
+      label: DocAgent version
+      description: Output of `docagent --version`
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS and Node.js version
+      placeholder: macOS 15, Node 22.3
+  - type: input
+    id: ai
+    attributes:
+      label: AI provider and model
+      placeholder: ollama / qwen2.5-coder:7b
+  - type: textarea
+    id: logs
+    attributes:
+      label: Output or logs
+      description: Please remove API keys and any private code first.
+      render: text
