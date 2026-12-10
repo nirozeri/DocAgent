@@ -124,7 +124,7 @@ docagent ci init                 # CI workflow files (see below)
 
 ### In CI
 
-`docagent ci init` writes workflow files for **GitHub Actions, GitLab CI, Bitbucket Pipelines, Azure Pipelines, AWS CodeBuild / CodePipeline, Jenkins and CircleCI** (`--target github gitlab …`; default all). Each one runs on pushes to `main`, caches the previous run so only changed code goes to the AI, and publishes the newest docs as the artifact `docagent-docs`. Existing files are never overwritten. CI installs DocAgent from `DOCAGENT_PACKAGE` (a git URL, tarball or private registry package — set it in your CI, or pass `--package`), never from a guessed public npm name.
+`docagent ci init` writes workflow files for **GitHub Actions, GitLab CI, Bitbucket Pipelines, Azure Pipelines, AWS CodeBuild / CodePipeline, Jenkins and CircleCI** (`--target github gitlab …`; default all). Each one runs on pushes to `main`, caches the previous run so only changed code goes to the AI, and publishes the newest docs as the artifact `docagent-docs`. Existing files are never overwritten. CI installs DocAgent from `DOCAGENT_PACKAGE` (set it in your CI, or pass `--package`), never from a guessed or floating name. Use the versioned tarball attached to each [GitHub release](../../releases) (`https://github.com/<owner>/docagent/releases/download/v0.3.0/docagent-0.3.0.tgz`), or a git URL pinned to a tag (`git+https://github.com/<owner>/docagent.git#v0.3.0`; npm builds it on install). `--package` refuses unpinned git URLs and registry names without an exact version.
 
 ## Re-runs are incremental
 
@@ -136,20 +136,23 @@ TypeScript, JavaScript, Python, Java, Kotlin, Go, Rust, C, C++, C# — parsed wi
 
 ## Configuration
 
-Optional `.docagent.yml` in the repo (command-line flags take precedence):
+Optional `.docagent.yml` (or `.docagent.json`) in the repo (command-line flags take precedence):
 
 ```yaml
-llm:
-  provider: anthropic        # ollama | anthropic | openai | bedrock | codex
-  model: claude-sonnet-5-5
-  apiKeyEnv: ANTHROPIC_API_KEY   # name of the env var holding the key — never put the key itself here
-  maxTokens: 1024
-  temperature: 0.3
-  totalBudget: 500000        # optional token cap for the run
 formats: [knowledge, llms-txt, agents-md, markdown, html]
 exclude: ["**/generated/**"]
 concurrency: 5
+llm:                         # tuning, used only when you pick this AI
+  provider: anthropic        # which AI the tuning is for: ollama | anthropic | openai | bedrock | codex
+  model: claude-sonnet-5-5
+  maxTokens: 1024
+  temperature: 0.3
+  totalBudget: 500000        # approximate token cap for the run (see below)
 ```
+
+**A repository's config is untrusted input.** DocAgent documents other people's code (a pasted link is cloned and read), so the repo's own file is read as data only, never run: `docagent.config.js` and friends are not loaded. It may only set the keys above. It can't choose which AI your code goes to, its address (`baseUrl`, `host`, `region`), which key or environment variable is used (`apiKey`, `apiKeyEnv`), the output folder, or whether DocAgent changes files (`inlineDocs`). Anything else is ignored, and you're told so. Pick those yourself: with flags (`--ai`, `--model`, `--base-url`, `--region`, `-o`, `--inline-docs`), in the app, or in a config file you pass explicitly with `--config <file>`. That file is yours, so it is trusted in full.
+
+`totalBudget` is a soft cap: each request reserves its prompt (estimated at 4 characters per token) plus `maxTokens` before it's sent, and a request that wouldn't fit is skipped. Real use can differ from the estimate by a little, and a Claude model that uses its whole answer budget thinking gets one longer retry.
 
 | Provider | Credentials |
 |---|---|

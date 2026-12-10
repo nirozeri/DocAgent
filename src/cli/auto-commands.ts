@@ -6,7 +6,7 @@ import { defaultOutputDir, expandFormats } from "../config/index.js";
 import { loadUserSettings } from "../config/user-settings.js";
 import { aiLabel, testConnection } from "../app/ai.js";
 import {
-  ALL_CI_TARGETS, CI_TARGETS, disableAuto, docsStatus, enableAuto, loadAutoConfig, runAuto, startWatcher, writeCiFiles,
+  ALL_CI_TARGETS, CI_TARGETS, PACKAGE_SPEC_HINT, disableAuto, docsStatus, enableAuto, loadAutoConfig, packageSpecProblem, runAuto, startWatcher, writeCiFiles,
   type AutoTrigger, type CiTarget, type DocsStatus,
 } from "../auto/index.js";
 
@@ -173,7 +173,7 @@ export function registerAutoCommands(program: Command, llmFromFlags: (opts: Reco
     .description(`Write CI workflow files that update the docs on every push (${ALL_CI_TARGETS.join(", ")})`)
     .argument("[path]", "Project folder", ".")
     .option("--target <targets...>", `CI systems: ${ALL_CI_TARGETS.join(", ")} or all`, ["all"])
-    .option("--package <spec>", "Where CI installs DocAgent from (git URL, tarball or private registry name); otherwise set DOCAGENT_PACKAGE in CI")
+    .option("--package <spec>", "Where CI installs DocAgent from: a release tarball URL, name@exact-version, or a git URL pinned to a tag; otherwise set DOCAGENT_PACKAGE in CI")
     .option("--branch <name>", "Branch whose pushes update the docs", "main")
     .option("--comments", "Also add doc comments and push them as the branch docagent/docs-<branch>"))
     .action(async (dir: string, opts: Record<string, unknown>) => {
@@ -182,6 +182,8 @@ export function registerAutoCommands(program: Command, llmFromFlags: (opts: Reco
       const targets = (raw.includes("all") ? ALL_CI_TARGETS : raw) as CiTarget[];
       const unknown = targets.filter((t) => !(t in CI_TARGETS));
       if (unknown.length) return fail(`Unknown CI system: ${unknown.join(", ")}. Choose from ${ALL_CI_TARGETS.join(", ")}.`);
+      const specProblem = opts["package"] !== undefined ? packageSpecProblem(String(opts["package"])) : null;
+      if (specProblem) return fail(`--package: ${specProblem}`);
       const saved = (await loadAutoConfig(repo))?.llm ?? loadUserSettings().llm;
       const llm = llmFromFlags(opts) ?? (saved as LLMConfig | undefined) ?? { provider: "bedrock", model: "global.anthropic.claude-sonnet-5-5", region: "us-east-1" };
       const results = await writeCiFiles(repo, targets, {
@@ -194,7 +196,7 @@ export function registerAutoCommands(program: Command, llmFromFlags: (opts: Reco
         const mark = r.status === "written" ? chalk.green("✓") : chalk.dim("–");
         console.log(`  ${mark} ${CI_TARGETS[r.target].title.padEnd(28)} ${r.file}${r.note ? chalk.dim(`  (${r.note})`) : ""}`);
       }
-      console.log(chalk.dim(`\n  AI in CI: ${aiLabel(llm)}. ${opts["package"] ? "" : "Set DOCAGENT_PACKAGE in your CI settings to where DocAgent is installed from. "}Keep only the files for the CI you use.`));
+      console.log(chalk.dim(`\n  AI in CI: ${aiLabel(llm)}. ${opts["package"] ? "" : `Set DOCAGENT_PACKAGE in your CI settings to ${PACKAGE_SPEC_HINT}. `}Keep only the files for the CI you use.`));
     });
 }
 

@@ -73,6 +73,8 @@ export interface ResolvedConfig {
   inlineBranch?: string;
   fresh: boolean;
   llm?: LLMConfig;
+  /** Settings that were found but not used (e.g. untrusted keys in the repo's .docagent.yml). */
+  notices?: string[];
   /** Git metadata of the documented repo (filled by the source resolver). */
   repoMeta?: { remoteUrl?: string; branch?: string; commit?: string; cloned?: boolean };
 }

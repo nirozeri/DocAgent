@@ -41,6 +41,9 @@ export async function resolveSource(input: string, opts: { branch?: string; onSt
     return { repoPath, cloned: false, ...(await gitMeta(repoPath)) };
   }
 
+  // The link and branch are passed to git as arguments: never let one be read as an option.
+  if (input.startsWith("-") || /[\0\r\n]/.test(input)) throw new Error(`That doesn't look like a repository link: ${input}`);
+  if (opts.branch !== undefined && !isSafeRef(opts.branch)) throw new Error(`That isn't a valid branch name: ${opts.branch}`);
   await ensureGit();
   const name = input.replace(/\.git$/, "").split(/[/:]/).filter(Boolean).pop() ?? "repo";
   const slug = `${name}-${createHash("sha256").update(input + (opts.branch ?? "")).digest("hex").slice(0, 8)}`;
@@ -49,14 +52,15 @@ export async function resolveSource(input: string, opts: { branch?: string; onSt
   if (fs.existsSync(path.join(target, ".git"))) {
     opts.onStatus?.(`Updating cached copy of ${input}…`);
     const ref = opts.branch ?? "HEAD";
-    await git(target, ["fetch", "--depth", "1", "origin", ref]);
+    await git(target, ["fetch", "--depth", "1", "--no-recurse-submodules", "--", "origin", ref]);
     await git(target, ["reset", "--hard", "FETCH_HEAD"]);
   } else {
     opts.onStatus?.(`Downloading ${input}…`);
     fs.mkdirSync(path.dirname(target), { recursive: true });
-    const args = ["clone", "--depth", "1", ...(opts.branch ? ["--branch", opts.branch] : []), input, target];
+    // No submodules, no "ext::" transports, no password prompts that would hang a run.
+    const args = ["-c", "protocol.ext.allow=never", "clone", "--depth", "1", "--no-recurse-submodules", ...(opts.branch ? ["--branch", opts.branch] : []), "--", input, target];
     try {
-      await exec("git", args, { maxBuffer: 16 * 1024 * 1024 });
+      await exec("git", args, { maxBuffer: 16 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
     } catch (error) {
       fs.rmSync(target, { recursive: true, force: true });
       throw new Error(friendlyCloneError(input, error));
@@ -77,6 +81,11 @@ async function gitMeta(dir: string): Promise<Pick<ResolvedSource, "remoteUrl" | 
   } catch {
     return {};
   }
+}
+
+/** A branch or tag name git would accept, and that can't be mistaken for an option. */
+export function isSafeRef(ref: string): boolean {
+  return /^[\w][\w./-]{0,199}$/.test(ref) && !ref.includes("..") && !ref.endsWith(".lock") && !ref.endsWith("/") && !ref.endsWith(".");
 }
 
 async function git(dir: string, args: string[]): Promise<string> {

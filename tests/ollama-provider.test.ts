@@ -137,6 +137,7 @@ describe("OllamaProvider", () => {
         provider: "ollama",
         model: "qwen2.5:14b",
         totalBudget: 30,
+        maxTokens: 10, // the first call reserves ~13 (prompt estimate + maxTokens), so it fits
       });
       await provider.infer("first call"); // Uses 30 tokens (20+10), hitting budget
 

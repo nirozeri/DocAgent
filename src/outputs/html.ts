@@ -1,5 +1,6 @@
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import type { CodeLevelDoc, DocumentationModel } from "../models/index.js";
 import type { RunLog } from "../reporters/run-log-collector.js";
 
@@ -36,6 +37,8 @@ export async function renderHtml(model: DocumentationModel, outputDir: string, r
   const written: string[] = [];
   for (const page of pages) {
     const fullPath = path.join(htmlDir, page.path);
+    // File names come from the documented repository: never write outside the site folder.
+    if (!fullPath.startsWith(htmlDir + path.sep)) continue;
     written.push(path.resolve(fullPath));
     await fsp.mkdir(path.dirname(fullPath), { recursive: true });
     const depth = page.path.split("/").length - 1;
@@ -72,7 +75,7 @@ function buildNavItems(model: DocumentationModel, hasRunLog: boolean): NavItem[]
   for (const [dir, files] of Array.from(tree.entries()).sort()) {
     const children = files.map((f) => ({
       label: path.basename(f),
-      href: "files/" + f.replace(/\.[^.]+$/, ".html"),
+      href: "files/" + urlPath(f.replace(/\.[^.]+$/, ".html")),
     }));
     fileItems.push({ label: dir === "." ? "root" : dir, href: "#", children });
   }
@@ -114,7 +117,8 @@ function renderFile(doc: CodeLevelDoc, absolutePath?: string): string {
   let h = `<div class="page-header"><span class="badge">${esc(doc.language)}</span><h1>${esc(doc.path)}</h1></div>`;
   if (absolutePath) {
     const folderPath = absolutePath.split("/").slice(0, -1).join("/");
-    h += `<div class="file-location"><span class="location-label">📁</span> <a href="file://${esc(absolutePath)}" class="location-path">${esc(absolutePath)}</a><a href="file://${esc(folderPath)}" class="open-folder-btn" title="Open containing folder">Open in folder</a></div>`;
+    const fileUrl = (p: string) => esc(pathToFileURL(p).href);
+    h += `<div class="file-location"><span class="location-label">📁</span> <a href="${fileUrl(absolutePath)}" class="location-path">${esc(absolutePath)}</a><a href="${fileUrl(folderPath)}" class="open-folder-btn" title="Open containing folder">Open in folder</a></div>`;
   }
   h += `<div class="summary-box">${formatSummary(doc.summary)}</div>`;
 
@@ -325,9 +329,11 @@ pre.code-block{background:var(--bg-secondary);padding:1rem;border-radius:var(--r
 </div>
 <script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
 <script>
-mermaid.initialize({startOnLoad:true,theme:document.documentElement.dataset.theme==='dark'?'dark':'default'});
-function toggleTheme(){const t=document.documentElement;t.dataset.theme=t.dataset.theme==='dark'?'light':'dark';localStorage.setItem('theme',t.dataset.theme);mermaid.initialize({theme:t.dataset.theme==='dark'?'dark':'default'})}
-if(localStorage.getItem('theme'))document.documentElement.dataset.theme=localStorage.getItem('theme');
+// Storage is unavailable when the site is opened in a sandbox (e.g. from \`docagent ui\`).
+function store(k,v){try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch(e){return null}}
+if(window.mermaid)mermaid.initialize({startOnLoad:true,securityLevel:'strict',theme:document.documentElement.dataset.theme==='dark'?'dark':'default'});
+function toggleTheme(){const t=document.documentElement;t.dataset.theme=t.dataset.theme==='dark'?'light':'dark';store('theme',t.dataset.theme);if(window.mermaid)mermaid.initialize({securityLevel:'strict',theme:t.dataset.theme==='dark'?'dark':'default'})}
+if(store('theme'))document.documentElement.dataset.theme=store('theme');
 function filterNav(q){document.querySelectorAll('.nav-item').forEach(el=>{el.style.display=!q||el.textContent.toLowerCase().includes(q.toLowerCase())?'':'none'})}
 var graphScale=1;
 function zoomGraph(factor){
@@ -344,9 +350,9 @@ function zoomGraph(factor){
   // First, close all details by default
   document.querySelectorAll('nav details').forEach(d=>{d.open=false;});
   // Highlight active page
-  const current=location.pathname.split('/').pop()||'index.html';
+  const current=decodeURIComponent(location.pathname.split('/').pop()||'index.html');
   document.querySelectorAll('.nav-item').forEach(el=>{
-    const href=(el.getAttribute('href')||'').split('/').pop();
+    const href=decodeURIComponent((el.getAttribute('href')||'').split('/').pop());
     if(href===current)el.classList.add('active');
   });
   // Auto-open parent details of active item
@@ -386,23 +392,28 @@ function renderNav(items: NavItem[], rootPath: string): string {
         if (child.children) {
           html += `<li><details><summary class="nav-item">${esc(child.label)}</summary><ul class="nav-group">`;
           for (const gc of child.children) {
-            html += `<li><a class="nav-item" href="${rootPath}${gc.href}">${esc(gc.label)}</a></li>`;
+            html += `<li><a class="nav-item" href="${esc(rootPath + gc.href)}">${esc(gc.label)}</a></li>`;
           }
           html += `</ul></details></li>`;
         } else {
-          html += `<li><a class="nav-item" href="${rootPath}${child.href}">${esc(child.label)}</a></li>`;
+          html += `<li><a class="nav-item" href="${esc(rootPath + child.href)}">${esc(child.label)}</a></li>`;
         }
       }
       html += `</ul></details>`;
     } else {
-      html += `<a class="nav-item" href="${rootPath}${item.href}">${esc(item.label)}</a>`;
+      html += `<a class="nav-item" href="${esc(rootPath + item.href)}">${esc(item.label)}</a>`;
     }
   }
   return html;
 }
 
+/** A repo-relative path as a URL path: each segment percent-encoded, so names can't break out of href. */
+export function urlPath(p: string): string {
+  return p.split(/[\\/]+/).map(encodeURIComponent).join("/");
+}
+
 function esc(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
 function formatSummary(summary: string): string {

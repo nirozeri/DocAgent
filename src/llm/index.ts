@@ -48,10 +48,17 @@ export class CircuitBreakerError extends Error {
   }
 }
 
-class TokenTracker {
+/**
+ * Token use and the optional `totalBudget`. Calls run concurrently, so each one
+ * reserves its worst case (estimated prompt + maxTokens) *before* it is sent, and
+ * a call that wouldn't fit in what's left is skipped. Spend stays within the
+ * budget up to the error of the prompt estimate (about 4 characters per token).
+ */
+export class TokenTracker {
   private inputTokens = 0;
   private outputTokens = 0;
   private callCount = 0;
+  private reserved = 0;
   private budget: number | null;
 
   constructor(budget?: number) {
@@ -61,6 +68,16 @@ class TokenTracker {
   isBudgetExceeded(): boolean {
     if (this.budget === null) return false;
     return this.inputTokens + this.outputTokens >= this.budget;
+  }
+
+  /** Reserve room for one call; returns a release function, or null if it doesn't fit. */
+  reserve(tokens: number): (() => void) | null {
+    if (this.budget === null) return () => {};
+    const want = Math.max(1, Math.ceil(tokens));
+    if (this.inputTokens + this.outputTokens + this.reserved + want > this.budget) return null;
+    this.reserved += want;
+    let released = false;
+    return () => { if (!released) { released = true; this.reserved -= want; } };
   }
 
   record(inputTokens: number, outputTokens: number): void {
@@ -139,6 +156,9 @@ export abstract class BaseProvider implements LLMProvider {
       maxTokens: options?.maxTokens ?? this.maxTokens,
       temperature: this.temperature,
     };
+    // Worst case for this call: the prompt (estimated) plus a full answer.
+    const release = this.tracker.reserve((prompt.length + (req.system?.length ?? 0)) / 4 + req.maxTokens);
+    if (!release) return "";
 
     try {
       const result = await withRetry(
@@ -171,6 +191,8 @@ export abstract class BaseProvider implements LLMProvider {
       }
 
       return ""; // Skip this call
+    } finally {
+      release();
     }
   }
 
@@ -232,6 +254,9 @@ export class ClaudeCompat {
 
   async run(req: ProviderRequest, send: (body: Record<string, unknown>) => Promise<ClaudeMessage>): Promise<ProviderResponse> {
     let maxTokens = req.maxTokens;
+    // Tokens of an answer that was all thinking still count towards the run's use.
+    let spentIn = 0;
+    let spentOut = 0;
     for (let attempt = 0; ; attempt++) {
       // Requests run in parallel: judge a refusal by what *this* request sent.
       const sentTemperature = this.temperature;
@@ -254,8 +279,10 @@ export class ClaudeCompat {
       }
       const text = (data.content ?? []).filter((c) => !c.type || c.type === "text").map((c) => c.text ?? "").join("");
       // The model spent the whole budget thinking: give it room once to actually answer.
+      spentIn += data.usage?.input_tokens ?? 0;
+      spentOut += data.usage?.output_tokens ?? 0;
       if (!text.trim() && data.stop_reason === "max_tokens" && maxTokens === req.maxTokens) { maxTokens = req.maxTokens * 4; continue; }
-      return { text, inputTokens: data.usage?.input_tokens ?? 0, outputTokens: data.usage?.output_tokens ?? 0 };
+      return { text, inputTokens: spentIn, outputTokens: spentOut };
     }
   }
 }

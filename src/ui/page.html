@@ -581,6 +581,7 @@
 <div id="paletteRoot"></div>
 <div class="tip" id="tip" role="tooltip"></div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
+<!--docagent:setup-flow.js-->
 <script>
 "use strict";
 const TOKEN = location.hash.slice(1);
@@ -679,7 +680,8 @@ function stepper() {
   el.innerHTML = names.map((name, i) => (i ? "<i></i>" : "") + '<span class="' + (i + 1 === n ? "on" : i + 1 < n ? "past" : "") + '"><b>' + (i + 1 < n ? mi("check") : i + 1) + "</b>" + name + "</span>").join("");
 }
 function errorBox() { return S.error ? `<div class="msg bad" style="margin-top:14px"><span class="ic">${mi("error")}</span>${esc(S.error)}</div>` : ""; }
-const docsUrl = (id, run, file) => "/docs/" + encodeURIComponent(TOKEN) + "/" + encodeURIComponent(id) + "/" + encodeURIComponent(run) + "/" + file;
+// Docs have their own key (from /api/setup) so the API key never shows up in a docs page's address.
+const docsUrl = (id, run, file) => "/docs/" + encodeURIComponent((S.setup && S.setup.docsToken) || "") + "/" + encodeURIComponent(id) + "/" + encodeURIComponent(run) + "/" + file;
 
 // Project state → glyph, word and tone. Colour never carries state alone.
 const STATE = {
@@ -1296,7 +1298,7 @@ function renderModal() {
   } else if (m.kind === "ci") {
     body = m.files
       ? `<div class="get">${m.files.map((f) => `<div class="item">${f.status === "written" ? ib("check_circle", "mint") : ib("remove", "stone")}<div class="body"><div class="title mono">${esc(f.file)}</div><div class="sub">${f.status === "written" ? "Written" : "Already there — left unchanged"}${f.note ? " · " + esc(f.note) : ""}</div></div></div>`).join("")}</div>
-         <p class="hint" style="margin-bottom:0">Set <code>DOCAGENT_PACKAGE</code> in your CI to where DocAgent is installed from. Commit the files you want to keep.</p>`
+         <p class="hint" style="margin-bottom:0">Set <code>DOCAGENT_PACKAGE</code> in your CI to a DocAgent release tarball URL (or a git URL pinned to a tag). Commit the files you want to keep.</p>`
       : `<p style="margin-top:0">Each file updates the docs on every push to the main branch, reuses the previous run so only changed code goes to the AI, and publishes the docs as a build artifact. Existing files are never overwritten.</p>
          <div>${S.setup.ciTargets.map((t) => `<button class="chip ${m.picked.includes(t.id) ? "on" : ""}" data-ci="${t.id}">${m.picked.includes(t.id) ? mi("check") : ""}${esc(t.title)}</button>`).join("")}</div>
          ${m.error ? `<div class="msg bad" style="margin-top:12px">${esc(m.error)}</div>` : ""}`;
@@ -1902,11 +1904,15 @@ const PRESET_UI = [
 ];
 const samePick = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
 const currentPreset = () => (PRESET_UI.find((p) => p.comments === S.comments && samePick(p.outputs, S.outputs)) || {}).id || "custom";
-/** What the prepared run was made with — when the choices change, Start prepares it again. */
-const choiceKey = () => JSON.stringify([S.source.trim(), S.branch.trim(), S.ai, S.model[S.ai] || "", [...S.outputs].sort(), S.comments, S.outputRoot.trim()]);
+// Plan → start transitions live in setup-flow.js (inlined above) so they can be tested on their own.
+const choiceKey = () => DocAgentFlow.choiceKey(S);
+const planFlow = DocAgentFlow.createPlanFlow({
+  state: S, call, llm: () => llmChoice(),
+  onChange: () => { if (S.view === "setup" && S.screen === "ready") renderReady(); },
+});
 
 function renderReady() {
-  if (!S.summary && !S.error && S.summaryKey !== choiceKey()) { prepare(); }
+  if (DocAgentFlow.needsPlan(S)) { prepare(); }
   if (S.autoFor !== S.source) loadAutoOptions();
   const preset = currentPreset();
   const custom = S.customOpen;
@@ -1944,6 +1950,7 @@ function renderReady() {
       </dl>
     </div>
     ${s && s.tip ? `<div class="msg warn">${mi("lightbulb")} ${esc(s.tip)}</div>` : ""}
+    ${s && s.notices ? s.notices.map((n) => `<div class="msg warn">${mi("shield")} ${esc(n)}</div>`).join("") : ""}
     ${errorBox()}
     <div class="actions">
       <button class="ghost" id="back">${mi("arrow_back")}Back</button>
@@ -1973,31 +1980,10 @@ function renderReady() {
 }
 
 /** Read the code and estimate the run (no AI requests yet). */
-async function prepare() {
-  const key = choiceKey();
-  S.summaryKey = key; S.summary = null; S.error = ""; S.status = "Reading the code…";
-  try {
-    const summary = await call("/api/plan", { source: S.source.trim(), branch: S.branch.trim() || undefined, llm: llmChoice(), outputs: S.outputs, comments: S.comments, outputRoot: S.outputRoot.trim() || undefined, keep: S.keep, ci: [] });
-    if (S.summaryKey !== key) return;
-    S.summary = summary;
-  } catch (e) { if (S.summaryKey === key) S.error = e.message; }
-  if (S.view === "setup" && S.screen === "ready") renderReady();
-}
+const prepare = () => planFlow.prepare();
 
 async function start() {
-  S.busy = true; S.error = ""; renderReady();
-  try {
-    // Choices changed since the estimate: prepare the run again with the new ones.
-    if (S.summaryKey !== choiceKey() || !S.summary) {
-      await call("/api/reset", {}).catch(() => {});
-      await prepare();
-      if (!S.summary) { S.busy = false; return renderReady(); }
-    }
-    // A quick run can finish before this answer arrives — then the events have already moved on.
-    await call("/api/start", {});
-    S.outcome = null; S.busy = false; S.summary = null; S.summaryKey = null;
-    if (S.view === "setup") go("project", S.job.projectId || null, "overview");
-  } catch (err) { S.busy = false; S.error = err.message; renderReady(); }
+  if (await planFlow.start() && S.view === "setup") go("project", S.job.projectId || null, "overview");
 }
 
 /** What follows automatically after the run. Without a plan saying otherwise, whatever is set up now stays as it is. */
@@ -2030,7 +2016,7 @@ function autoResult(a) {
   if (a.turnedOff) html += '<div class="msg info">Automatic updates are now off for this project.</div>';
   if (a.ciFiles.length) {
     html += `<div class="item">${ib("settings", "lilac")}<div class="body"><div class="title">CI workflow files</div>
-      <div class="sub">${a.ciFiles.map((f) => "<code>" + esc(f.file) + "</code>" + (f.status === "exists" ? " (already there)" : "")).join(", ")}. Set <code>DOCAGENT_PACKAGE</code> in your CI to where DocAgent is installed from.${a.ciFiles.filter((f) => f.note && f.status === "written").map((f) => "<br>" + esc(f.note)).join("")}</div></div></div>`;
+      <div class="sub">${a.ciFiles.map((f) => "<code>" + esc(f.file) + "</code>" + (f.status === "exists" ? " (already there)" : "")).join(", ")}. Set <code>DOCAGENT_PACKAGE</code> in your CI to a DocAgent release tarball URL (or a git URL pinned to a tag).${a.ciFiles.filter((f) => f.note && f.status === "written").map((f) => "<br>" + esc(f.note)).join("")}</div></div></div>`;
   }
   for (const p of a.problems) html += `<div class="msg warn">${esc(p)}</div>`;
   for (const n of a.notes || []) html += `<div class="hint" style="padding:0 4px">${esc(n)}</div>`;

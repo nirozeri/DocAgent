@@ -107,7 +107,7 @@ export function normalizeSource(input: string): string {
 export interface RunRequest {
   source: string;
   branch?: string;
-  /** undefined → use the repo's .docagent.yml or the last-used AI. */
+  /** undefined → the AI from --config, else the last-used AI. A repo's own .docagent.yml never picks it. */
   llm?: LLMConfig;
   formats?: OutputFormat[];
   inlineDocs?: InlineDocsMode;
@@ -149,6 +149,8 @@ export interface PreparedRun {
 
 /** Everything shown on the "Ready to go" screen. */
 export interface PlanSummary {
+  /** Settings in the project's own config that were ignored (see loadRepoConfig). */
+  notices?: string[];
   projectName: string;
   projectSize: string;
   ai: string;
@@ -189,8 +191,11 @@ export async function prepareRun(req: RunRequest, opts: { reporters?: Reporter[]
     inlineDocs: req.inlineDocs,
     fresh: req.fresh,
   });
-  // Precedence: this run's choice > repo .docagent.yml > last-used settings
-  config.llm = pickLLM(req.llm, config.llm, settings.llm);
+  // Precedence: this run's choice > --config file > last-used settings. The repo's own
+  // .docagent.yml can only tune the model of the AI chosen here, never choose one.
+  config.llm = req.configFile
+    ? pickLLM(req.llm ?? config.llm, undefined, settings.llm)
+    : pickLLM(req.llm, config.llm, settings.llm);
   config.repoMeta = { remoteUrl: resolved.remoteUrl, branch: resolved.branch, commit: resolved.commit, cloned: resolved.cloned };
 
   // config.outputDir is the folder the user chose; this run writes into its own dated folder inside it.
@@ -238,15 +243,23 @@ function summarize(plan: RunPlan, config: ResolvedConfig, resolved: ResolvedSour
     tip: local && seconds > 30 * 60
       ? "That's a long time for an AI on this computer. A cloud AI (Claude) would usually finish in a fraction of the time."
       : undefined,
+    notices: config.notices,
   };
 }
 
-function pickLLM(fromUser: LLMConfig | undefined, fromRepo: LLMConfig | undefined, fromSettings: LLMConfig | undefined): LLMConfig | undefined {
-  const chosen = fromUser ?? fromRepo ?? fromSettings;
+/**
+ * The AI for this run. `fromRepo` is the scanned repository's config: already reduced to
+ * model tuning by repoSafeConfig, and applied only when it's meant for the chosen provider.
+ */
+export function pickLLM(fromCaller: LLMConfig | undefined, fromRepo: LLMConfig | undefined, fromSettings: LLMConfig | undefined): LLMConfig | undefined {
+  const chosen = fromCaller ?? fromSettings;
   if (!chosen || chosen.provider === "none") return undefined;
-  // Fill unspecified fields (e.g. model) from the repo config when the provider matches.
-  const base = fromRepo?.provider === chosen.provider ? fromRepo : fromSettings?.provider === chosen.provider ? fromSettings : undefined;
-  return { ...base, ...stripEmpty(chosen) } as LLMConfig;
+  const sameProvider = (c: LLMConfig | undefined) => c && (!c.provider || c.provider === chosen.provider) ? c : undefined;
+  const settingsBase = fromSettings?.provider === chosen.provider ? fromSettings : undefined;
+  const repoTuning = sameProvider(fromRepo);
+  // Repo tuning fills gaps only; endpoint and credential fields can't come from it (repoSafeConfig drops them).
+  const tuning = repoTuning ? stripEmpty({ model: repoTuning.model, maxTokens: repoTuning.maxTokens, temperature: repoTuning.temperature, totalBudget: repoTuning.totalBudget, maxConsecutiveFailures: repoTuning.maxConsecutiveFailures }) : {};
+  return { ...settingsBase, ...tuning, ...stripEmpty(chosen), provider: chosen.provider } as LLMConfig;
 }
 
 function stripEmpty<T extends object>(o: T): Partial<T> {

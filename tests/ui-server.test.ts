@@ -7,12 +7,12 @@ import path from "node:path";
 import { findAiApps, scanPlaces } from "../src/app/ai.js";
 
 /** Raw request so the Host header can be set (fetch doesn't allow it). */
-function request(url: string, opts: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ status: number; body: string }> {
+function request(url: string, opts: { method?: string; headers?: Record<string, string>; body?: string } = {}): Promise<{ status: number; body: string; headers: http.IncomingHttpHeaders }> {
   return new Promise((resolve, reject) => {
     const req = http.request(url, { method: opts.method ?? "GET", headers: opts.headers }, (res) => {
       let body = "";
       res.on("data", (c) => (body += c));
-      res.on("end", () => resolve({ status: res.statusCode ?? 0, body }));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, body, headers: res.headers }));
     });
     req.on("error", reject);
     if (opts.body) req.write(opts.body);
@@ -39,6 +39,9 @@ describe("browser UI server", () => {
     const res = await request(`${base}/`);
     expect(res.status).toBe(200);
     expect(res.body).toContain("Let's document your code");
+    // setup-flow.js is inlined, so the page stays one response.
+    expect(res.body).toContain("globalThis.DocAgentFlow");
+    expect(res.body).not.toContain("<!--docagent:");
   });
 
   it("rejects API calls without the session key", async () => {
@@ -89,9 +92,48 @@ describe("browser UI server", () => {
   });
 
   it("only serves generated docs with the key in the path, and never outside the output folder", async () => {
+    const { docsToken } = JSON.parse((await request(`${base}/api/setup`, { headers: { "X-DocAgent-Token": token } })).body);
     expect((await request(`${base}/docs/wrong/html/index.html`)).status).toBe(403);
-    const res = await request(`${base}/docs/${token}/..%2F..%2F..%2Fetc%2Fpasswd`);
+    const res = await request(`${base}/docs/${docsToken}/..%2F..%2F..%2Fetc%2Fpasswd`);
     expect([403, 404]).toContain(res.status);
     expect(res.body).not.toContain("root:");
+  });
+
+  it("keeps docs pages apart from the app: own key, sandboxed, no network", async () => {
+    const { docsToken } = JSON.parse((await request(`${base}/api/setup`, { headers: { "X-DocAgent-Token": token } })).body);
+    expect(docsToken).toBeTruthy();
+    expect(docsToken).not.toBe(token);
+    // The API key doesn't open docs, so it never needs to appear in a docs page's address.
+    expect((await request(`${base}/docs/${token}/p/latest/html/index.html`)).status).toBe(403);
+    const res = await request(`${base}/docs/${docsToken}/unknown/latest/html/index.html`);
+    const csp = String(res.headers["content-security-policy"] ?? "");
+    expect(csp).toMatch(/(^|; )sandbox /);
+    expect(csp).not.toContain("allow-same-origin");
+    expect(csp).toContain("connect-src 'none'");
+    // …and the docs key doesn't open the API.
+    expect((await request(`${base}/api/setup`, { headers: { "X-DocAgent-Token": docsToken } })).status).toBe(403);
+  });
+
+  it("starts only the plan the page showed, even when plans overlap", async () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "docagent-plan-"));
+    fs.cpSync(path.resolve("tests/fixtures/sample-repo"), repo, { recursive: true });
+    const call = async (p: string, body: unknown) => {
+      const r = await request(`${base}${p}`, { method: "POST", headers: { "X-DocAgent-Token": token, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      return { status: r.status, json: JSON.parse(r.body || "{}") };
+    };
+    try {
+      const plan = (out: string) => call("/api/plan", { source: repo, llm: { provider: "none" }, outputs: ["assistant"], outputRoot: path.join(repo, out) });
+      // The user changed the output folder while the first plan was still being read.
+      const [first, second] = await Promise.all([plan("old-out"), plan("new-out")]);
+      expect(second.status).toBe(200);
+      expect(second.json.outputRoot).toBe(path.join(repo, "new-out"));
+      if (!first.json.superseded) expect(first.json.planId).not.toBe(second.json.planId);
+      const stale = await call("/api/start", { planId: first.json.planId ?? -1 });
+      expect(stale.status).toBe(400);
+      expect(stale.json.error).toMatch(/plan changed/);
+    } finally {
+      await call("/api/reset", {});
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 });

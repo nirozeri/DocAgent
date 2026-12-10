@@ -8,7 +8,7 @@ import { VERSION } from "../version.js";
 import type { LLMConfig, OutputFormat } from "../models/index.js";
 import { ProgressTracker, clockDuration } from "../app/progress.js";
 import { executeRun, prepareRun, rememberRun, formatsFor, keepTriggers, toInlineDocsMode, type KeepChoice, type PreparedRun } from "../app/session.js";
-import { applyFollowUp, availableTriggers, loadAutoConfig, type CiTarget } from "../auto/index.js";
+import { PACKAGE_SPEC_HINT, applyFollowUp, availableTriggers, loadAutoConfig, type CiTarget } from "../auto/index.js";
 import { openInBrowser } from "../app/open.js";
 import { Asker } from "./ask.js";
 import { confirmPlan, runWizard } from "./wizard.js";
@@ -136,7 +136,8 @@ async function main(sourceArg: string | undefined, opts: Record<string, unknown>
       verbose: opts["verbose"] as boolean | undefined,
     }, { reporters: [tracker], onStatus: (m) => { if (!quiet) console.log(chalk.dim(`   ${m}`)); } });
     const { engine, plan, summary, config } = prepared;
-    warnOnStoredSecret(config.llm);
+    for (const notice of config.notices ?? []) console.warn(chalk.yellow(`  ⚠ ${notice}`));
+    if (opts["config"]) warnOnStoredSecret(config.llm);
 
     if (plan.files === 0) {
       console.log(chalk.yellow("\n  I couldn't find any code to document in this folder."));
@@ -241,7 +242,7 @@ async function setUpFollowUp(run: PreparedRun, choice: { keep: KeepChoice; ci: C
     if (res.ciFiles.length) {
       console.log(chalk.green(`  ⚙️  CI files: ${res.ciFiles.map((f) => `${f.file}${f.status === "exists" ? " (already there)" : ""}`).join(", ")}`));
       for (const f of res.ciFiles.filter((x) => x.note && x.status === "written")) console.log(chalk.dim(`     ${f.note}`));
-      console.log(chalk.dim("     Set DOCAGENT_PACKAGE in your CI to where DocAgent is installed from."));
+      console.log(chalk.dim(`     Set DOCAGENT_PACKAGE in your CI to ${PACKAGE_SPEC_HINT}.`));
     }
   } catch (error) {
     console.log(chalk.yellow(`  ⚠ Couldn't set up automatic updates: ${error instanceof Error ? error.message : String(error)}`));
@@ -260,10 +261,10 @@ function llmFromFlags(opts: Record<string, unknown>): LLMConfig | undefined {
   };
 }
 
-/** API keys in .docagent.yml are easily committed by accident — nudge towards env vars. */
-function warnOnStoredSecret(repoLLM: LLMConfig | undefined): void {
-  if (repoLLM?.apiKey) {
-    console.warn(chalk.yellow(`  ⚠ .docagent.yml contains an apiKey. Remove it and set an environment variable instead (apiKeyEnv: ${repoLLM.apiKeyEnv ?? "ANTHROPIC_API_KEY / OPENAI_API_KEY"}).`));
+/** API keys in config files are easily committed by accident — nudge towards env vars. */
+function warnOnStoredSecret(fileLLM: LLMConfig | undefined): void {
+  if (fileLLM?.apiKey) {
+    console.warn(chalk.yellow(`  ⚠ Your --config file contains an apiKey. Remove it and set an environment variable instead (apiKeyEnv: ${fileLLM.apiKeyEnv ?? "ANTHROPIC_API_KEY / OPENAI_API_KEY"}).`));
   }
 }
 

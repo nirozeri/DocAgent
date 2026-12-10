@@ -9,7 +9,7 @@ import { AUTO_DEFAULTS, autoStateDir, gitDir, loadAutoConfig, removeAutoConfig, 
 export { runAuto, commitSkipReason, type AutoOutcome } from "./runner.js";
 export { startWatcher } from "./watch.js";
 export { docsStatus, type DocsStatus } from "./status.js";
-export { writeCiFiles, renderCi, CI_TARGETS, ALL_CI_TARGETS, type CiTarget } from "./ci.js";
+export { writeCiFiles, renderCi, CI_TARGETS, ALL_CI_TARGETS, PACKAGE_SPEC_HINT, packageSpecProblem, type CiTarget } from "./ci.js";
 export { loadAutoConfig, readLog, type AutoConfig, type AutoTrigger } from "./state.js";
 export { hooksInstalled } from "./hooks.js";
 

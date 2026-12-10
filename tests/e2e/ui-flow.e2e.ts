@@ -67,6 +67,45 @@ test("new project in three steps", async () => {
   expect(await page.locator("text=Keep these docs fresh?").count()).toBe(0);
 }, 120_000);
 
+test("the docs website opens sandboxed, away from the app and its key", async () => {
+  const siteOut = path.join(tmp, "site-out");
+  await page.click("#railNew");
+  await page.fill("#src", repo);
+  await page.click("#next");
+  await page.waitForSelector("text=Pick an AI");
+  await page.locator('[data-ai="none"]').click();
+  await page.click("#next");
+  await page.waitForSelector("text=What would you like?");
+  await page.locator('[data-preset="recommended"]').click();
+  // Change the folder right away, while the estimate for the preset may still be running.
+  await page.locator("#customize summary").click();
+  await page.fill("#outRoot", siteOut);
+  await page.click("#start");
+  await page.waitForSelector("text=Docs updated", { timeout: 60_000 });
+  expect(fs.existsSync(path.join(siteOut, "repo", "latest", "html", "index.html"))).toBe(true);
+
+  const href = await page.locator('a:has-text("Open docs")').first().getAttribute("href");
+  const apiKey = new URL(page.url()).hash.slice(1);
+  expect(href).toBeTruthy();
+  expect(href).not.toContain(apiKey);
+  const docs = await browser.newPage();
+  try {
+    const res = await docs.goto(new URL(href!, page.url()).href);
+    expect(res?.headers()["content-security-policy"]).toMatch(/sandbox/);
+    expect(await docs.title()).toContain("DocAgent");
+    const probe = await docs.evaluate(async () => {
+      let storage = "readable";
+      try { void window.localStorage.length; } catch { storage = "blocked"; }
+      let api = "reachable";
+      try { await fetch("/api/setup"); } catch { api = "blocked"; }
+      return { origin: window.origin, storage, api };
+    });
+    expect(probe).toEqual({ origin: "null", storage: "blocked", api: "blocked" });
+  } finally {
+    await docs.close();
+  }
+}, 120_000);
+
 test("checking the current docs is an optional detour from step 1", async () => {
   await page.click("#railNew");
   await page.fill("#src", repo);

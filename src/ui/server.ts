@@ -61,6 +61,8 @@ interface Job {
   /** Automatic updates / CI files to set up once the run has finished. */
   followUp?: { keep: KeepChoice; ci: CiTarget[] };
   prepared?: PreparedRun;
+  /** Which /api/plan call produced `prepared`. */
+  planId?: number;
   tracker?: ProgressTracker;
   summary?: PlanSummary;
   outcome?: Outcome;
@@ -70,10 +72,26 @@ interface Job {
 
 const MAX_BODY = 1_000_000;
 
+/** For generated docs: sandboxed (no same-origin access), no network except the diagram library. */
+export const DOCS_CSP = [
+  "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox allow-downloads",
+  "default-src 'none'",
+  "script-src 'unsafe-inline' https://cdn.jsdelivr.net",
+  "style-src 'unsafe-inline'",
+  "img-src 'self' data:",
+  "connect-src 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+  "base-uri 'none'",
+].join("; ");
+
 export async function startUiServer(opts: { port?: number } = {}): Promise<UiServer> {
   const token = randomBytes(24).toString("base64url");
+  // Docs links carry their own key, so the API key never appears in a generated page's address.
+  const docsToken = randomBytes(24).toString("base64url");
   const page = await loadPage();
   const job: Job = { phase: "idle" };
+  let planSeq = 0;
   const clients = new Set<http.ServerResponse>();
   let port = 0;
 
@@ -85,7 +103,7 @@ export async function startUiServer(opts: { port?: number } = {}): Promise<UiSer
     type: "snapshot",
     phase: job.phase,
     projectId: job.projectId,
-    summary: job.summary,
+    summary: job.summary && { ...job.summary, planId: job.planId },
     progress: job.tracker?.snapshot(),
     outcome: job.outcome,
     status: job.status,
@@ -114,6 +132,7 @@ export async function startUiServer(opts: { port?: number } = {}): Promise<UiSer
       const ai = await detectAiOptions();
       return {
         version: VERSION,
+        docsToken,
         lastSource: settings.source ?? "",
         outputRoot: settings.outputRoot ?? defaultOutputDir(),
         lastModel: settings.llm?.model,
@@ -181,7 +200,9 @@ export async function startUiServer(opts: { port?: number } = {}): Promise<UiSer
       };
     },
     "POST /api/plan": async (b) => {
-      if (job.phase === "running" || job.phase === "preparing") throw new UserError("DocAgent is already busy with a project.");
+      if (job.phase === "running") throw new UserError("DocAgent is already busy with a project.");
+      // A newer plan (the user changed a choice) replaces one still being prepared; only the newest may become the run.
+      const seq = ++planSeq;
       // "Update now" on a known project reuses its last choices; the setup flow sends its own.
       const rec = str(b["projectId"]) ? await getProject(str(b["projectId"])!) : undefined;
       if (str(b["projectId"]) && !rec) throw new UserError("That project isn't in the list any more.");
@@ -194,9 +215,11 @@ export async function startUiServer(opts: { port?: number } = {}): Promise<UiSer
         const problem = await testConnection(rec.llm as LLMConfig);
         if (problem) throw new UserError(`Couldn't reach the AI (${aiLabel(rec.llm as LLMConfig)}): ${problem.split("\n")[0]}\nChange the AI in Settings, or sign in / set the API key and try again.`);
       }
+      if (seq !== planSeq) return { superseded: true };
       const tracker = new ProgressTracker();
-      Object.assign(job, { phase: "preparing", tracker, summary: undefined, outcome: undefined, prepared: undefined, status: "Getting ready…", projectId: rec?.id });
+      Object.assign(job, { phase: "preparing", tracker, summary: undefined, outcome: undefined, prepared: undefined, planId: undefined, status: "Getting ready…", projectId: rec?.id });
       send(snapshot());
+      const current = () => seq === planSeq;
       try {
         const prepared = await prepareRun({
           source: rec?.source ?? String(b["source"] ?? ""),
@@ -206,31 +229,38 @@ export async function startUiServer(opts: { port?: number } = {}): Promise<UiSer
           formats,
           inlineDocs,
           fresh: b["fresh"] === true,
-        }, { reporters: [tracker], onStatus: (m) => { job.status = m; send({ type: "status", message: m }); } });
+        }, { reporters: [tracker], onStatus: (m) => { if (!current()) return; job.status = m; send({ type: "status", message: m }); } });
+        // Replaced by a newer plan while reading the code: drop this one (the newer plan owns the job).
+        if (!current()) return { superseded: true };
         if (prepared.plan.files === 0) {
           throw new UserError("I couldn't find any code in that folder. DocAgent understands TypeScript, JavaScript, Python, Java, Kotlin, Go, Rust, C, C++ and C#.");
         }
         const followUp = rec || prepared.resolved.cloned ? undefined : { keep, ci };
-        Object.assign(job, { phase: "ready", prepared, summary: prepared.summary, status: undefined, followUp, projectId: projectIdOf(prepared) });
+        Object.assign(job, { phase: "ready", prepared, tracker, summary: prepared.summary, planId: seq, status: undefined, followUp, projectId: projectIdOf(prepared) });
         send(snapshot());
-        return prepared.summary;
+        return { ...prepared.summary, planId: seq };
       } catch (error) {
-        Object.assign(job, { phase: "idle", status: undefined, tracker: undefined });
-        send(snapshot());
+        if (current()) {
+          Object.assign(job, { phase: "idle", status: undefined, tracker: undefined });
+          send(snapshot());
+        }
         throw error;
       }
     },
-    "POST /api/start": async () => {
+    "POST /api/start": async (b) => {
       const prepared = job.prepared;
       const tracker = job.tracker;
       if (job.phase !== "ready" || !prepared || !tracker) throw new UserError("Choose a project first.");
+      // The browser names the plan it showed; never start a different one (e.g. with an older output folder).
+      if (b["planId"] !== undefined && b["planId"] !== job.planId) throw new UserError("The plan changed while you were choosing. Check it and press Start again.");
       job.phase = "running";
       tracker.subscribe((progress) => send({ type: "progress", progress }));
       send(snapshot());
       executeRun(prepared).then(async (result) => {
         rememberRun(prepared, result, { secondsPerAnswer: tracker.secondsPerAnswer(), answers: tracker.snapshot().answers.done });
         job.outcome = await outcomeOf(result, prepared, tracker.snapshot());
-        const finished = result.status === "completed" || result.status === "completed-with-errors";
+        const status = job.outcome.status;
+        const finished = status === "completed" || status === "completed-with-errors";
         if (finished && job.followUp) {
           job.outcome.auto = await applyFollowUp({
             repoPath: prepared.resolved.repoPath,
@@ -241,7 +271,13 @@ export async function startUiServer(opts: { port?: number } = {}): Promise<UiSer
             branch: prepared.resolved.branch,
           }, { triggers: keepTriggers(job.followUp.keep), ci: job.followUp.ci }).catch((e: Error) => ({ triggers: [], turnedOff: false, problems: [e.message], notes: [], ciFiles: [] }));
         }
-        job.phase = result.status === "paused" ? "paused" : result.status === "failed" ? "failed" : "done";
+        job.phase = status === "paused" ? "paused" : status === "failed" ? "failed" : "done";
+        job.prepared = undefined;
+        send(snapshot());
+      }).catch((e: unknown) => {
+        // Never leave the screen on "running" if something unexpected breaks.
+        job.outcome = { projectId: projectIdOf(prepared), runName: path.basename(prepared.config.outputDir), status: "failed", elapsedSeconds: tracker.snapshot().elapsedSeconds, answers: 0, skipped: 0, outputDir: prepared.config.outputDir, has: { website: false, assistant: false, markdown: false, readme: false }, skippedFiles: [], error: e instanceof Error ? e.message : String(e) };
+        job.phase = "failed";
         job.prepared = undefined;
         send(snapshot());
       });
@@ -250,7 +286,8 @@ export async function startUiServer(opts: { port?: number } = {}): Promise<UiSer
     "POST /api/pause": async () => { job.prepared?.engine.pause(); return { ok: true }; },
     "POST /api/reset": async () => {
       if (job.phase === "running") throw new UserError("Pause the current run first.");
-      Object.assign(job, { phase: "idle", prepared: undefined, tracker: undefined, summary: undefined, outcome: undefined, status: undefined, projectId: undefined });
+      planSeq++; // a plan still being prepared must not come back as the job
+      Object.assign(job, { phase: "idle", prepared: undefined, planId: undefined, tracker: undefined, summary: undefined, outcome: undefined, status: undefined, projectId: undefined });
       send(snapshot());
       return { ok: true };
     },
@@ -327,10 +364,13 @@ export async function startUiServer(opts: { port?: number } = {}): Promise<UiSer
         return reply(res, 200, "text/html; charset=utf-8", page);
       }
 
-      // Generated docs: /docs/<token>/<project>/<run>/html/index.html (the token is in the path so links inside the site keep working).
+      // Generated docs: /docs/<docs key>/<project>/<run>/html/index.html (the key is in the path so links inside the site keep working).
+      // Their content comes from the documented repository, so they open sandboxed: an opaque origin
+      // that can't read this page, call the API or send data anywhere.
       if (req.method === "GET" && url.pathname.startsWith("/docs/")) {
         const [, , t, project, run, ...rest] = url.pathname.split("/");
-        if (!safeEqual(t ?? "", token)) return reply(res, 403, "text/plain", "Forbidden");
+        if (!safeEqual(t ?? "", docsToken)) return reply(res, 403, "text/plain", "Forbidden");
+        res.setHeader("Content-Security-Policy", DOCS_CSP);
         const dir = await knownRunDir(decodeURIComponent(project ?? ""), decodeURIComponent(run ?? ""));
         return serveDoc(res, dir ?? undefined, decodeURIComponent(rest.join("/")));
       }
@@ -386,10 +426,20 @@ function sortProjects(list: ProjectSummary[]): ProjectSummary[] {
   return [...list].sort((a, b) => (STATE_ORDER[a.state]! - STATE_ORDER[b.state]!) || (b.lastActivity ?? "").localeCompare(a.lastActivity ?? "") || a.name.localeCompare(b.name));
 }
 
+/** page.html with its scripts (e.g. setup-flow.js) inlined, so the UI is one response. */
 async function loadPage(): Promise<string> {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  for (const candidate of [path.join(here, "page.html"), path.join(here, "ui", "page.html"), path.join(here, "..", "src", "ui", "page.html")]) {
-    try { return await fsp.readFile(candidate, "utf-8"); } catch { /* try the next location */ }
+  for (const dir of [here, path.join(here, "ui"), path.join(here, "..", "src", "ui")]) {
+    let page: string;
+    try { page = await fsp.readFile(path.join(dir, "page.html"), "utf-8"); } catch { continue; /* try the next location */ }
+    const parts = [...page.matchAll(/<!--docagent:([\w.-]+\.js)-->/g)];
+    for (const [marker, name] of parts) {
+      const code = await fsp.readFile(path.join(dir, name!), "utf-8").catch(() => {
+        throw new Error(`The DocAgent web page is incomplete in this installation (${name} is missing). Reinstall DocAgent.`);
+      });
+      page = page.replace(marker, () => `<script>\n${code.replace(/<\/script/gi, "<\\/script")}\n</script>`);
+    }
+    return page;
   }
   throw new Error("The DocAgent web page is missing from this installation (page.html). Reinstall DocAgent.");
 }
@@ -442,6 +492,11 @@ async function serveDoc(res: http.ServerResponse, root: string | undefined, rel:
 
 async function outcomeOf(result: EngineResult, run: PreparedRun, progress: ProgressState): Promise<Outcome> {
   const has = (f: string) => run.config.formats.includes(f as never);
+  // Never report "Docs updated" for a folder that isn't there.
+  if ((result.status === "completed" || result.status === "completed-with-errors") && !fs.existsSync(run.config.outputDir)) {
+    const error = `The run finished but its folder ${run.config.outputDir} wasn't created. Check that the folder is writable and try again.`;
+    result = { ...result, status: "failed", errors: [{ file: "", pass: 0, error, timestamp: new Date().toISOString() }, ...result.errors] };
+  }
   let overview: string | undefined;
   try {
     const graph = JSON.parse(await fsp.readFile(path.join(run.config.outputDir, "knowledge.json"), "utf-8")) as { nodes?: Record<string, { doc?: { summary?: string } }> };

@@ -4,12 +4,13 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -27,12 +28,35 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
+      # npm ci also runs "prepare", which builds dist/ (the same step a git install runs).
       - run: npm ci
       - run: git config --global user.email "ci@example.com" && git config --global user.name "CI"
       - run: npm run lint
       - run: npm test
       - run: npm run build
       - run: node dist/index.js --version
+      - name: Install from a release tarball and from a pinned git URL
+        run: npm run test:install
       - name: Browser smoke test
         if: matrix.os == 'ubuntu-latest' && matrix.node == 22
         run: npm run test:e2e
+
+  scan:
+    name: Secret and dependency scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Secret scan (gitleaks, full history of this branch)
+        env:
+          GITLEAKS_VERSION: 8.21.2
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" | tar -xz gitleaks
+          ./gitleaks git --redact --no-banner .
+      - name: Dependency scan (runtime dependencies)
+        run: npm audit --omit=dev --audit-level=high
