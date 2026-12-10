@@ -97,8 +97,10 @@ export function ciScript(opts: CiOptions): string[] {
   if (opts.comments) flags.push(`--inline-docs branch --docs-branch ${docsBranch}`);
   const lines = [
     `: "\${DOCAGENT_PACKAGE:?Set DOCAGENT_PACKAGE to a DocAgent release tarball URL (or a git URL pinned to a tag)}"`,
-    `npm install -g "$DOCAGENT_PACKAGE"`,
-    `docagent . --yes --ci ${flags.join(" ")} -o .docagent-ci --keep-runs 3`,
+    // A private tool folder, installed from inside it — the same way tools/check-install.mjs tests it.
+    // (Not `npm install -g --prefix`: npm passes the prefix on to the build step of a git install.)
+    `(mkdir -p "$HOME/.docagent-tool" && cd "$HOME/.docagent-tool" && echo {} > package.json && npm install --no-audit --no-fund "$DOCAGENT_PACKAGE")`,
+    `"$HOME/.docagent-tool/node_modules/.bin/docagent" . --yes --ci ${flags.join(" ")} -o .docagent-ci --keep-runs 3`,
     `rm -rf docagent-docs && mkdir -p docagent-docs && cp -RL .docagent-ci/*/latest/. docagent-docs/`,
   ];
   if (opts.comments) lines.push(`git push --force origin "${docsBranch}" || echo "No doc-comment branch to push"`);

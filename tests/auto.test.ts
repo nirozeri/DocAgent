@@ -153,7 +153,19 @@ describe("CI files", () => {
       const text = renderCi(target, { llm });
       expect(text).toContain("DOCAGENT_PACKAGE:?");
       expect(text).not.toMatch(/npm install -g docagent\b/);
+      // Installed the way tools/check-install.mjs verifies (git installs break with -g --prefix).
+      expect(text, target).toContain("npm install --no-audit --no-fund");
+      expect(text, target).not.toContain("npm install -g");
+      expect(text, target).toContain(".docagent-tool/node_modules/.bin/docagent");
     }
+  });
+
+  it("runs the install and docs steps as plain shell lines", async () => {
+    // The steps must work when a CI system runs each line in its own shell.
+    const { ciScript } = await import("../src/auto/ci.js");
+    const lines = ciScript({ llm });
+    expect(lines[1]).toMatch(/^\(.*\)$/); // the cd stays inside a subshell
+    expect(lines[2]).toMatch(/^"\$HOME\/\.docagent-tool\/node_modules\/\.bin\/docagent" \. /);
   });
 
   it("never overwrites existing files", async () => {

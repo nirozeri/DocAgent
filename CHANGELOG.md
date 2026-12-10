@@ -15,7 +15,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `totalBudget` now holds with parallel requests: each request reserves its prompt and answer size before it's sent. Tokens of a Claude answer that was all thinking are counted too.
 
 ### Changed
-- Installing from git works: the `prepare` script builds `dist/`. CI templates and `docagent ci init` recommend the versioned release tarball (or a git URL pinned to a tag), and `--package` refuses unpinned locations.
+- Installing from git works: the `prepare` script builds `dist/`. CI templates and `docagent ci init` recommend the versioned release tarball (or a git URL pinned to a tag), and `--package` refuses unpinned locations. CI installs DocAgent into a private tool folder (`~/.docagent-tool`) instead of `npm install -g`, the same way `npm run test:install` checks it.
 - Releases: pushing a `v*` tag on `main` re-runs CI (tests, install checks, gitleaks secret scan, `npm audit`) on that commit and attaches `docagent-<version>.tgz` and `SHA256SUMS` to a GitHub release.
 - Simpler setup: three steps (Project → AI → Start) in the browser and in the terminal, instead of six.
 - "What would you like?" is one choice between presets — *Docs for people and AI*, *Only for AI assistants*, *Docs + comments in the code* — with everything else under **Customize**.
