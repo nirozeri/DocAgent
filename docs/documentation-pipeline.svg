@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="144" viewBox="0 0 900 144" role="img" aria-labelledby="title description">
+  <title id="title">DocAgent documentation pipeline</title>
+  <desc id="description">Functions and methods feed into classes, then files, folders, and the project overview.</desc>
+  <defs>
+    <linearGradient id="background" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#20232c"/>
+      <stop offset="1" stop-color="#14161c"/>
+    </linearGradient>
+    <rect id="step" width="142" height="100" rx="14"/>
+    <path id="arrow" d="M0 0h20m-6-5 6 5-6 5"/>
+  </defs>
+
+  <rect x="1" y="1" width="898" height="142" rx="21" fill="url(#background)" stroke="#383b45"/>
+  <g fill="#292c36" stroke="#454953">
+    <use href="#step" x="20" y="22"/>
+    <use href="#step" x="199" y="22"/>
+    <use href="#step" x="378" y="22"/>
+    <use href="#step" x="557" y="22"/>
+  </g>
+  <use href="#step" x="736" y="22" fill="#ffbf98" stroke="#ffd0b4"/>
+
+  <g fill="none" stroke="#ffbf98" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <use href="#arrow" x="170" y="72"/>
+    <use href="#arrow" x="349" y="72"/>
+    <use href="#arrow" x="528" y="72"/>
+    <use href="#arrow" x="707" y="72"/>
+    <path transform="translate(91 52)" d="m-8-6-6 6 6 6m16-12 6 6-6 6m-6-15-4 18"/>
+    <path transform="translate(270 52)" d="m-12-4 12-7 12 7-12 7-12-7Zm0 7 12 7 12-7"/>
+    <path transform="translate(449 52)" d="M-8-12H3l5 5v19H-8V-12Zm10 0v6h6M-4 0h8m-8 5h8"/>
+    <path transform="translate(628 52)" d="M-13-8h9l3 3h14v14h-26V-8Z"/>
+    <g transform="translate(807 52)" stroke="#43291d">
+      <path d="M0-3v5m-10 5V2h20v5"/>
+      <rect x="-4" y="-11" width="8" height="8" rx="1"/>
+      <rect x="-14" y="7" width="8" height="6" rx="1"/>
+      <rect x="6" y="7" width="8" height="6" rx="1"/>
+    </g>
+  </g>
+
+  <g fill="#f7f3ee" font-family="system-ui, -apple-system, sans-serif" font-size="17" font-weight="650" text-anchor="middle">
+    <text x="91" y="88">Functions &amp;<tspan x="91" dy="19">methods</tspan></text>
+    <text x="270" y="95">Classes</text>
+    <text x="449" y="95">Files</text>
+    <text x="628" y="95">Folders</text>
+    <text x="807" y="95" fill="#302018">Project overview</text>
+  </g>
+</svg>

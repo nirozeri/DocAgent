@@ -4,25 +4,9 @@ DocAgent reads a codebase and builds **multi-level documentation designed for AI
 
 ## How it works
 
-After scanning the source, DocAgent starts with functions and methods. Each pass uses the documentation already generated to build class, file, folder, and finally project documentation.
+![DocAgent summarizes functions and methods, then classes, files, folders, and the whole project.](docs/documentation-pipeline.svg)
 
-```mermaid
-flowchart LR
-    symbols["Functions & methods<br/>Summarize behavior"]
-    classes["Classes<br/>Combine method summaries"]
-    files["Files<br/>Explain each file's role"]
-    folders["Folders<br/>Group related files"]
-    project["Project overview<br/>Describe the architecture"]
-
-    symbols --> classes --> files --> folders --> project
-
-    classDef pass fill:#FFF3E9,stroke:#B96B42,color:#42271C
-    classDef result fill:#E8F4ED,stroke:#487C61,color:#183D2B
-    class symbols,classes,files,folders pass
-    class project result
-```
-
-DocAgent saves the result in standard formats: `AGENTS.md`, `llms.txt`, a JSON knowledge graph, Markdown/MkDocs, an HTML site — and optionally as native doc comments in your source code, either on a new git branch or written straight into your files.
+Outputs include `AGENTS.md`, `llms.txt`, a knowledge graph, Markdown, and a docs site. Inline comments are optional.
 
 ## Browser UI and CLI
 
