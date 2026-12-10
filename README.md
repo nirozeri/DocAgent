@@ -34,7 +34,7 @@ docagent                    # or in the terminal
 Both ask three things, each with a sensible default:
 
 1. **Which project** — a folder on your computer or a GitHub/GitLab link (it's downloaded automatically).
-2. **Which AI** — DocAgent lists what's **ready to use**: AI apps running on your computer (Ollama, LM Studio, Jan, vLLM, llama.cpp) and accounts you're already signed in to (AWS, or an `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`). **Set up another** covers the rest: an Anthropic or OpenAI API key, or any OpenAI-compatible server. DocAgent can start Ollama and download a model for you, and tests the connection before anything starts. New providers are added in `PROVIDER_CATALOG` (`src/app/ai.ts`).
+2. **Which AI** — DocAgent lists what's **ready to use**: AI apps running on your computer (Ollama, LM Studio, Jan, vLLM, llama.cpp) and accounts you're already signed in to (AWS, or an `OPENAI_API_KEY` / `ANTHROPIC_API_KEY`). **Set up another** covers the rest: an OpenAI or Anthropic API key, or any OpenAI-compatible server. DocAgent can start Ollama and download a model for you, and tests the connection before anything starts. New providers are added in `PROVIDER_CATALOG` (`src/app/ai.ts`).
 3. **What you'd like** — pick one:
    - **Docs for people and AI** (recommended) — `AGENTS.md`, `llms.txt` and a website. Your code isn't changed.
    - **Only for AI assistants** — `AGENTS.md` and `llms.txt`.
@@ -57,10 +57,6 @@ The browser version runs on your computer only (`127.0.0.1`) and is protected by
 # Local folder, local AI
 docagent ./my-repo --ai ollama --model qwen2.5-coder:7b --yes
 
-# Remote repo, Claude, AI-ready formats only
-export ANTHROPIC_API_KEY=...
-docagent https://github.com/org/repo.git --branch main --ai anthropic --formats ai --yes
-
 # Codex, with whatever model and sign-in it's set up with
 docagent . --ai codex --yes
 
@@ -70,6 +66,10 @@ docagent . --ai openai --base-url generativelanguage.googleapis.com --model gemi
 
 # LM Studio / vLLM (OpenAI-compatible)
 docagent . --ai openai --base-url http://localhost:1234/v1 --model qwen2.5-coder --yes
+
+# Remote repo, Claude, AI-ready formats only
+export ANTHROPIC_API_KEY=...
+docagent https://github.com/org/repo.git --branch main --ai anthropic --formats ai --yes
 
 # Also add doc comments to the code (new git branch, your working tree is untouched)
 docagent . --ai bedrock --region us-east-1 --inline-docs --yes
@@ -155,7 +155,7 @@ formats: [knowledge, llms-txt, agents-md, markdown, html]
 exclude: ["**/generated/**"]
 concurrency: 5
 llm:                         # tuning, used only when you pick this AI
-  provider: anthropic        # which AI the tuning is for: ollama | anthropic | openai | bedrock | codex
+  provider: anthropic        # which AI the tuning is for: ollama | openai | anthropic | bedrock | codex
   model: claude-sonnet-5-5
   maxTokens: 1024
   temperature: 0.3
@@ -169,9 +169,9 @@ llm:                         # tuning, used only when you pick this AI
 | Provider | Credentials |
 |---|---|
 | `ollama` | none — install from [ollama.com](https://ollama.com), `ollama pull qwen2.5-coder:7b` |
-| `anthropic` | `ANTHROPIC_API_KEY` |
 | `openai` | `OPENAI_API_KEY` (not needed for local servers via `baseUrl`) |
 | `openai` + `baseUrl` | any OpenAI-compatible service or gateway. Gemini, Mistral, Groq, OpenRouter, DeepSeek, xAI and Together are recognised — paste just the host name, and their usual key variable (`GEMINI_API_KEY`, `MISTRAL_API_KEY`, …) is used |
+| `anthropic` | `ANTHROPIC_API_KEY` |
 | `bedrock` | your normal AWS credentials (`aws configure`, SSO, or env vars) |
 | `codex` | none — uses the [Codex](https://github.com/openai/codex) CLI installed on your computer, with its own sign-in and model (`model: default`, or any model Codex accepts). Slower: every request runs `codex exec` (read-only, in an empty folder) |
 
