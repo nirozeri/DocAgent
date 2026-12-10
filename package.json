@@ -38,7 +38,8 @@
     "test:integration:real": "TEST_REAL_API=1 vitest run tests/integration/real-api.test.ts",
     "test:all": "vitest run",
     "lint": "tsc --noEmit && tsc -p tsconfig.test.json",
-    "prepublishOnly": "npm run lint && npm test && npm run build"
+    "prepublishOnly": "npm run lint && npm test && npm run build",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts"
   },
   "engines": {
     "node": ">=20"
@@ -59,6 +60,7 @@
   "devDependencies": {
     "@types/node": "20.14.0",
     "memfs": "4.9.3",
+    "playwright-core": "^1.65.1",
     "tsup": "8.1.0",
     "tsx": "4.15.0",
     "typescript": "5.5.2",

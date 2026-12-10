@@ -8,7 +8,7 @@ import { VERSION } from "../version.js";
 import type { LLMConfig, OutputFormat } from "../models/index.js";
 import { ProgressTracker, clockDuration } from "../app/progress.js";
 import { executeRun, prepareRun, rememberRun, formatsFor, keepTriggers, toInlineDocsMode, type KeepChoice, type PreparedRun } from "../app/session.js";
-import { applyFollowUp, type CiTarget } from "../auto/index.js";
+import { applyFollowUp, availableTriggers, loadAutoConfig, type CiTarget } from "../auto/index.js";
 import { openInBrowser } from "../app/open.js";
 import { Asker } from "./ask.js";
 import { confirmPlan, runWizard } from "./wizard.js";
@@ -16,7 +16,7 @@ import { LiveProgress } from "./live-progress.js";
 import { registerAutoCommands } from "./auto-commands.js";
 import { pruneRuns } from "../app/runs.js";
 
-const PROVIDERS = ["ollama", "anthropic", "openai", "bedrock", "none"];
+const PROVIDERS = ["ollama", "anthropic", "openai", "bedrock", "codex", "none"];
 
 export async function run(argv: string[]): Promise<void> {
   const program = new Command();
@@ -71,6 +71,15 @@ export async function run(argv: string[]): Promise<void> {
       await new Promise<void>((resolve) => process.once("SIGINT", () => { server.close(); resolve(); }));
     });
 
+  program.addHelpText("after", `
+Typical use:
+  docagent                    3 questions, then your docs (or: docagent ui)
+  docagent review             how good are the current docs? (no AI)
+  docagent auto on            update the docs after every commit
+  docagent ci init --target github
+                              update the docs in GitHub Actions
+  docagent status             are the docs up to date?`);
+
   // Subcommands have their own --ai/--model/-o; let them see their options.
   program.enablePositionalOptions();
   registerAutoCommands(program, llmFromFlags);
@@ -94,10 +103,10 @@ async function main(sourceArg: string | undefined, opts: Record<string, unknown>
     let outputRoot = opts["output"] as string | undefined;
     let inlineDocs = opts["inlineDocs"] === undefined ? undefined : toInlineDocsMode(opts["inlineDocs"]);
 
-    let followUp: { keep: KeepChoice; ci: CiTarget[] } | null = null;
+    let guided = false;
     if (ask && !source) {
       const answers = await runWizard(ask, settings);
-      followUp = { keep: answers.keep, ci: answers.ci };
+      guided = true;
       ({ source, branch } = answers);
       llm = answers.llm ?? { provider: "none", model: "" };
       formats = formatsFor(answers.outputs);
@@ -161,9 +170,12 @@ async function main(sourceArg: string | undefined, opts: Record<string, unknown>
     if (keep && keep > 0) await pruneRuns(prepared.folder.projectDir, keep);
     rememberRun(prepared, result, { secondsPerAnswer: tracker.secondsPerAnswer(), answers: tracker.snapshot().answers.done }, { saveChoices: interactive });
     const finished = result.status === "completed" || result.status === "completed-with-errors";
-    if (!quiet) await printOutcome(result, prepared, tracker, ask && !(followUp && finished) ? new Asker() : null);
-    if (followUp && finished) {
-      await setUpFollowUp(prepared, followUp);
+    if (!quiet) await printOutcome(result, prepared, tracker, ask && !(guided && finished) ? new Asker() : null);
+    if (guided && finished) {
+      const again = new Asker();
+      const choice = await askKeepFresh(again, prepared);
+      again.close();
+      if (choice) await setUpFollowUp(prepared, choice);
       const site = path.join(prepared.config.outputDir, "html", "index.html");
       if (prepared.config.formats.includes("html")) {
         const again = new Asker();
@@ -180,7 +192,37 @@ async function main(sourceArg: string | undefined, opts: Record<string, unknown>
   }
 }
 
-/** After the first run: turn on the automatic updates and CI files chosen in the wizard. */
+/**
+ * After a successful guided run: offer to keep the docs fresh, now that the
+ * user has seen what they get. Returns null for "not now" (nothing is changed).
+ */
+async function askKeepFresh(ask: Asker, run: PreparedRun): Promise<{ keep: KeepChoice; ci: CiTarget[] } | null> {
+  if (run.resolved.cloned) {
+    console.log(chalk.dim("\n  To keep these docs fresh, run DocAgent in a clone of the repository: `docagent auto on` or `docagent ci init --target github`."));
+    return null;
+  }
+  const repo = run.resolved.repoPath;
+  const current = (await loadAutoConfig(repo))?.triggers ?? [];
+  if (current.length) {
+    console.log(chalk.dim(`\n  🔁 Automatic updates are already on (${current.join(", ")}). See \`docagent status\`.`));
+    return null;
+  }
+  const isGit = !(await availableTriggers(repo)).commit;
+  if (!isGit) {
+    const watch = await ask.confirm("\n  Keep the docs up to date while you work? (a few seconds after you stop changing files)", false);
+    return watch ? { keep: "save", ci: [] } : null;
+  }
+  const pick = await ask.choose("\n  Keep these docs up to date?", [
+    { label: "After every commit", value: "commit" as const, hint: "git hooks on this computer · runs in the background" },
+    { label: "In GitHub Actions", value: "github" as const, hint: "adds .github/workflows/docagent.yml" },
+    { label: "Both", value: "both" as const },
+    { label: "Not now", value: "no" as const, hint: "turn on later with `docagent auto on` or `docagent ci init`" },
+  ], 0);
+  if (pick === "no") return null;
+  return { keep: pick === "github" ? "manual" : "commit", ci: pick === "commit" ? [] : ["github"] };
+}
+
+/** Turn on the automatic updates and CI files the user chose. */
 async function setUpFollowUp(run: PreparedRun, choice: { keep: KeepChoice; ci: CiTarget[] }): Promise<void> {
   try {
     const res = await applyFollowUp({

@@ -2,6 +2,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import type { LLMConfig } from "../models/index.js";
+import { CODEX_DEFAULT_MODEL, codexSetup } from "../llm/codex.js";
 import { PROVIDER_DEFAULTS, type ProviderName } from "../llm/index.js";
 
 /**
@@ -67,6 +68,10 @@ export function runFolderName(meta: { branch?: string; commit?: string; llm?: LL
 
 export function aiSlug(llm?: LLMConfig): string {
   if (!llm || llm.provider === "none") return "no-ai";
+  if (llm.provider === "codex") {
+    const model = !llm.model || llm.model === CODEX_DEFAULT_MODEL ? codexSetup().model : llm.model;
+    return slug(`codex-${model ?? ""}`).replace(/-$/, "");
+  }
   const model = llm.model || PROVIDER_DEFAULTS[llm.provider as ProviderName]?.model || llm.provider;
   // "global.anthropic.claude-sonnet-5-5" → "claude-sonnet-5-5"; "qwen2.5-coder:7b" → "qwen2.5-coder-7b"
   return slug(model.replace(/^(global|us|eu|apac)\.anthropic\./, "").replace(/^anthropic\./, "")) || llm.provider;

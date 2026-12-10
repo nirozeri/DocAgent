@@ -3,7 +3,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { LLMConfig } from "../models/index.js";
-import { PROVIDER_DEFAULTS, createLLMProvider, type ProviderName } from "../llm/index.js";
+import { PROVIDER_DEFAULTS, createLLMProvider, resolveOpenAiBase, type ProviderName } from "../llm/index.js";
+import { KNOWN_SERVICES, cleanModelId, knownService, serviceKeyFromEnv } from "../llm/services.js";
+import { CODEX_DEFAULT_MODEL, codexSetup, findCodex } from "../llm/codex.js";
 
 /**
  * Everything the setup screens (terminal and browser) need to offer an AI:
@@ -98,13 +100,27 @@ export const PROVIDER_CATALOG: Array<Omit<AiOption, "section" | "status" | "stat
     detect: async () => process.env["OPENAI_API_KEY"] ? "API key found (OPENAI_API_KEY)" : null,
   },
   {
+    id: "codex",
+    provider: "codex",
+    where: "cloud",
+    title: "Codex on this computer",
+    subtitle: "Uses the Codex app you already have, with its own sign-in and model. Slower than the options above — Codex adds its own instructions to every request.",
+    needs: "Install Codex",
+    help: { text: "Install Codex (npm install -g @openai/codex) and sign in with  codex login  in a terminal, then check again.", link: "https://github.com/openai/codex" },
+    detect: async () => {
+      if (!findCodex()) return null;
+      const { model, provider } = codexSetup();
+      return `Codex found${model ? ` — ${model}` : ""}${provider ? ` via ${provider}` : ""}`;
+    },
+  },
+  {
     id: "custom",
     provider: "openai",
     title: "Another OpenAI-compatible server",
-    subtitle: "LM Studio, vLLM, llama.cpp, LiteLLM or a company AI gateway — anything that speaks the OpenAI API.",
+    subtitle: "Gemini, Mistral, Groq, OpenRouter, DeepSeek, LM Studio, vLLM, LiteLLM or a company AI gateway — anything that speaks the OpenAI API.",
     needs: "Type the server address",
     fields: ["baseUrl", "apiKey"],
-    help: { text: "Type the server's address, for example http://localhost:1234/v1. An API key is only needed if the server asks for one." },
+    help: { text: "Paste the server's address — for example https://generativelanguage.googleapis.com/v1beta/openai for Gemini, or http://localhost:1234/v1. The host name alone works for well-known services. An API key is only needed if the server asks for one." },
   },
 ];
 
@@ -148,11 +164,8 @@ export function findAiApps(opts: { home?: string; pathDirs?: string[]; apps?: st
       ? { name: "Claude Code", kind: "aws", note: "Uses Claude through Amazon Bedrock. Pick “Claude through your AWS account” for the same models." }
       : { name: "Claude Code", kind: "cli", note: "Its sign-in can't be shared with other programs. Use “Claude through your AWS account” or an Anthropic API key." });
   }
-  if (onPath("codex")) {
-    const provider = /^\s*model_provider\s*=\s*"([^"]+)"/m.exec(read(path.join(home, ".codex", "config.toml")))?.[1] ?? "";
-    found.push(/bedrock/i.test(provider)
-      ? { name: "Codex", kind: "aws", note: "Uses Amazon Bedrock with your AWS sign-in. DocAgent uses Claude models on Bedrock with the same sign-in." }
-      : { name: "Codex", kind: "cli", note: "Its ChatGPT sign-in can't be shared with other programs. Use an OpenAI API key instead." });
+  if (findCodex({ home, pathDirs: dirs })) {
+    found.push({ name: "Codex", kind: "cli", note: "DocAgent can use it: pick “Codex on this computer”. It runs Codex with its own sign-in and model." });
   }
   const chat = [
     { app: "Claude.app", name: "Claude desktop app", alt: "“Claude through your AWS account” or an Anthropic API key" },
@@ -210,11 +223,17 @@ export async function detectAiOptions(): Promise<AiOption[]> {
   };
 
   const local = [ollamaOpt, ...servers];
+  const services = knownServiceOptions();
+  const isCustom = (o: AiOption) => o.id === "custom";
   return [
     ...local.filter((o) => o.section === "available"),
     ...catalog.filter((o) => o.section === "available"),
+    ...services.filter((o) => o.section === "available"),
     none,
-    ...catalog.filter((o) => o.section === "other"),
+    // Set up another: the big providers, then the known services, then "any address".
+    ...catalog.filter((o) => o.section === "other" && !isCustom(o)),
+    ...services.filter((o) => o.section === "other"),
+    ...catalog.filter((o) => o.section === "other" && isCustom(o)),
     ...local.filter((o) => o.section === "other"),
   ];
 }
@@ -225,6 +244,24 @@ export function pickDefaultAi(options: AiOption[], last?: Partial<LLMConfig>): A
   const lastOption = last && usable.find((o) => o.provider === last.provider && (o.preset?.baseUrl ?? "") === (last.baseUrl ?? ""));
   if (lastOption) return lastOption.id;
   return (usable.find((o) => o.status === "ready" && o.provider !== "none") ?? usable.find((o) => o.provider === "none")!).id;
+}
+
+/**
+ * Hosted services (Gemini, Mistral, Groq…) whose API key is already in the
+ * environment: ready to pick, like an Anthropic or OpenAI key. The key is
+ * read by the provider itself and only sent to that service.
+ */
+function knownServiceOptions(): AiOption[] {
+  return KNOWN_SERVICES.filter((svc) => svc.id !== "openai").map((svc): AiOption => {
+    const found = serviceKeyFromEnv(svc.base);
+    const base = { id: `service:${svc.id}`, provider: "openai" as const, where: "cloud" as const, title: svc.name, subtitle: `Billed to your ${svc.name} account.`, preset: { baseUrl: svc.base } };
+    return found
+      ? { ...base, section: "available", status: "ready", statusText: `Ready — API key found (${found.env})` }
+      : {
+          ...base, section: "other", status: "setup", statusText: "Paste an API key", fields: ["apiKey"],
+          help: { text: `Create an API key for ${svc.name} and paste it here (or set ${svc.env[0]} before starting DocAgent). It's used for this session only and never saved.`, link: svc.keyUrl },
+        };
+  });
 }
 
 async function findLocalServers(): Promise<AiOption[]> {
@@ -260,8 +297,15 @@ export async function listModels(provider: ProviderName | "none", cfg: Partial<L
     case "bedrock": return bedrockModels(cfg.region ?? defaultRegion());
     case "anthropic": return claudeChoices((family, version) => `claude-${family}-${version}`);
     case "openai": return openaiModels(cfg.baseUrl, cfg.apiKey);
+    case "codex": return codexModels();
     default: return [];
   }
+}
+
+/** Codex's own model is the one to use; another one can be typed in. */
+function codexModels(): ModelOption[] {
+  const { model, provider } = codexSetup();
+  return [{ id: CODEX_DEFAULT_MODEL, title: model ? `Codex's model: ${model}` : "Codex's own model", subtitle: provider ? `as set up in Codex (${provider})` : "as set up in Codex", recommended: true }];
 }
 
 export function defaultRegion(): string {
@@ -341,7 +385,9 @@ function compareVersion(a: number[], b: number[]): number {
 /** For your own server: the models it has loaded (empty if it can't say — the user types one). For OpenAI: the usual picks. */
 async function openaiModels(baseUrl?: string, apiKey?: string): Promise<ModelOption[]> {
   if (baseUrl) {
-    const ids = await openaiModelIds(baseUrl, 4000, apiKey).catch(() => []);
+    const key = apiKey || serviceKeyFromEnv(baseUrl)?.key;
+    const base = await resolveOpenAiBase(baseUrl, key);
+    const ids = await openaiModelIds(base, 4000, key).catch(() => []);
     return ids.map((id, i) => ({ id, title: id, recommended: i === 0 }));
   }
   return [
@@ -358,7 +404,7 @@ async function openaiModelIds(baseUrl: string, timeoutMs: number, apiKey?: strin
   });
   if (!res.ok) return [];
   const data = (await res.json()) as { data?: Array<{ id?: string }> };
-  return (data.data ?? []).map((m) => m.id ?? "").filter((id) => id && !/embed/i.test(id));
+  return (data.data ?? []).map((m) => cleanModelId(baseUrl, m.id ?? "")).filter((id) => id && !/embed|tts|whisper|imagen|veo|aqa/i.test(id));
 }
 
 export function ollamaModels(installed: Array<{ name: string; size: number }>): ModelOption[] {
@@ -494,8 +540,10 @@ export function aiLabel(llm?: LLMConfig): string {
     case "bedrock": return `${friendly} via AWS`;
     case "ollama": return `${friendly} on this computer`;
     case "anthropic": return `${friendly} via Anthropic`;
+    case "codex": return model === CODEX_DEFAULT_MODEL ? `Codex${codexSetup().model ? ` (${codexSetup().model})` : ""}` : `${friendly} via Codex`;
     default:
       if (!llm.baseUrl) return `${friendly} via OpenAI`;
+      if (knownService(llm.baseUrl)) return `${friendly} via ${knownService(llm.baseUrl)!.name}`;
       return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])[:/]/.test(llm.baseUrl) ? `${friendly} on this computer` : `${friendly} at ${llm.baseUrl}`;
   }
 }

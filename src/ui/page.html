@@ -598,11 +598,11 @@ const S = {
   projects: [], projectsLoaded: false, detail: null,
   filter: "all", query: "",
   job: { phase: "idle" },
-  screen: "project",       // setup flow: project → ai → outputs → ready
+  screen: "project",       // setup flow: project → ai → ready (review → plan is an optional detour from project)
   setup: null,
   source: "", branch: "",
   ai: null, models: {}, model: {}, form: {}, region: "", looking: false, customModel: {},
-  outputs: [], comments: "off", outputRoot: "", keep: "manual", keepTouched: false, ci: [], autoOptions: null, autoFor: null,
+  outputs: [], comments: "off", outputRoot: "", keep: "manual", keepFromPlan: false, autoOptions: null, autoFor: null, summaryKey: null, customOpen: false,
   busy: false, error: "", status: "",
   summary: null, progress: null, outcome: null, phase: "idle", download: null, pausing: false,
   modal: null, palette: null, review: null, reviewFor: null, fixPlan: null, returnToPlan: false,
@@ -673,11 +673,12 @@ const short = (c) => (c || "").slice(0, 7);
 function stepper() {
   const el = document.getElementById("steps");
   if (!el) return;
-  const n = { project: 1, review: 2, plan: 3, ai: 4, outputs: 5, ready: 6 }[S.screen] || 1;
-  const names = ["Project", "Review", "Plan", "AI", "Docs", "Go"];
+  // Review and Plan are an optional detour from step 1.
+  const n = { project: 1, review: 1, plan: 1, ai: 2, ready: 3 }[S.screen] || 1;
+  const names = ["Project", "AI", "Start"];
   el.innerHTML = names.map((name, i) => (i ? "<i></i>" : "") + '<span class="' + (i + 1 === n ? "on" : i + 1 < n ? "past" : "") + '"><b>' + (i + 1 < n ? mi("check") : i + 1) + "</b>" + name + "</span>").join("");
 }
-function errorBox() { return S.error ? '<div class="msg bad" style="margin-top:14px"><span class="ic">${mi("error")}</span>' + esc(S.error) + "</div>" : ""; }
+function errorBox() { return S.error ? `<div class="msg bad" style="margin-top:14px"><span class="ic">${mi("error")}</span>${esc(S.error)}</div>` : ""; }
 const docsUrl = (id, run, file) => "/docs/" + encodeURIComponent(TOKEN) + "/" + encodeURIComponent(id) + "/" + encodeURIComponent(run) + "/" + file;
 
 // Project state → glyph, word and tone. Colour never carries state alone.
@@ -959,7 +960,32 @@ function outcomeBanner(p) {
   if (o.inline && o.inline.branch) extra.push("comments on " + o.inline.branch);
   if (o.inline && o.inline.mode === "direct" && o.inline.files) extra.push("comments written into " + plural(o.inline.files, "file"));
   return `<div class="banner good">${ib("check_circle", "mint", "lg")}<div class="body"><div class="t">Docs updated in ${esc(clock(o.elapsedSeconds))}</div><div class="hint">${o.answers ? nf(o.answers) + " AI answers" : "No AI requests needed"}${extra.length ? " · " + esc(extra.join(" · ")) : ""}</div></div>${o.has && o.has.readme ? '<button class="secondary small" data-act="readme">Edit README draft</button>' : ""}${o.has && o.has.website ? `<a href="${docsUrl(p.id, o.runName, "html/index.html")}" target="_blank" rel="noopener"><button class="primary small">Open docs</button></a>` : ""}</div>
-    ${o.auto ? `<div class="card" style="margin-bottom:14px"><div class="get">${autoResult(o.auto)}</div></div>` : ""}`;
+    ${o.auto && (o.auto.triggers.length || o.auto.ciFiles.length || o.auto.problems.length || o.auto.turnedOff) ? `<div class="card" style="margin-bottom:14px"><div class="get">${autoResult(o.auto)}</div></div>` : ""}
+    ${keepFreshOffer(p)}`;
+}
+
+/** After a good run, offer to keep the docs fresh — once per project, and only when nothing is set up yet. */
+function keepFreshOffer(p) {
+  if (p.remote || p.auto.commit || p.auto.save || localStorage.getItem("docagent.keepAsked." + p.id)) return "";
+  return `<div class="card" style="margin-bottom:14px">
+    <div class="card-h"><h2>Keep these docs fresh?</h2><button class="ghost small" data-keep-offer="no">Not now</button></div>
+    <p class="hint" style="margin:0 0 12px">Only changed code goes to the AI each time. You can change this later under Automatic updates.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      ${p.auto.available ? `<button class="primary small" data-keep-offer="commit">${mi("commit")}After every commit</button>` : `<button class="primary small" data-keep-offer="save">${mi("show_chart")}While I work</button>`}
+      ${p.auto.available ? `<button class="secondary small" data-keep-offer="github">${mi("settings")}In GitHub Actions</button>` : ""}
+      <button class="ghost small" data-keep-offer="ci">Other CI…</button>
+    </div>
+  </div>`;
+}
+function bindKeepFresh(p) {
+  app.querySelectorAll("[data-keep-offer]").forEach((b) => b.onclick = async () => {
+    const what = b.dataset.keepOffer;
+    localStorage.setItem("docagent.keepAsked." + p.id, "1");
+    if (what === "commit" || what === "save") await toggleAuto(p, what, true);
+    else if (what === "github") { S.modal = { kind: "ci", id: p.id, name: p.name, picked: ["github"] }; renderModal(); }
+    else if (what === "ci") openCi(p);
+    renderProjectPage();
+  });
 }
 
 function overviewTab(p, d) {
@@ -1103,6 +1129,7 @@ function bindTab(p, d) {
     try { const text = await (await fetch(docsUrl(p.id, "latest", b.dataset.copy))).text(); await navigator.clipboard.writeText(text); toast("Copied AGENTS.md — paste it into the project's main folder"); }
     catch { toast("Couldn't copy — use “Show in folder” instead"); }
   });
+  bindKeepFresh(p);
   bindChart(p.history || []);
   const pb = document.getElementById("pauseBtn"); if (pb) pb.onclick = pauseRun;
 }
@@ -1219,13 +1246,13 @@ function changeSettings(p, d) {
     const match = S.setup.ai.find((o) => o.provider === rec.llm.provider && ((o.preset && o.preset.baseUrl) || "") === (rec.llm.baseUrl || "")) || S.setup.ai.find((o) => o.provider === rec.llm.provider);
     if (match) { S.ai = match.id; if (rec.llm.model) S.model[match.id] = rec.llm.model; if (match.id === "custom" && rec.llm.baseUrl) form("custom").baseUrl = rec.llm.baseUrl; if (rec.llm.region) S.region = rec.llm.region; loadModels(match.id); }
   }
-  S.keepTouched = false; S.autoFor = null; S.ci = [];
+  S.keepFromPlan = false; S.autoFor = null; S.summary = null; S.summaryKey = null; S.customOpen = false;
   S.error = ""; S.screen = "ai";
   go("setup");
 }
 
 function startNew() {
-  S.source = ""; S.branch = ""; S.error = ""; S.screen = "project"; S.autoFor = null; S.keepTouched = false; S.ci = [];
+  S.source = ""; S.branch = ""; S.error = ""; S.screen = "project"; S.autoFor = null; S.keepFromPlan = false; S.summary = null; S.summaryKey = null; S.customOpen = false;
   go("setup");
 }
 
@@ -1258,7 +1285,7 @@ function renderModal() {
     else body = `<p class="hint" style="margin:0 0 10px">Fill in the <code>TODO</code> lines and check the commands. ${m.remote ? "This project is a repository link — copy the text into a clone." : m.hasReadme ? "Saving as README.md replaces your current README; saving as a draft keeps it." : "There's no README yet — save it as README.md when it's ready."}</p>
       <textarea id="readmeText" class="editor" spellcheck="true">${esc(m.text)}</textarea>
       ${m.error ? `<div class="msg bad" style="margin-top:10px">${esc(m.error)}</div>` : ""}
-      ${m.confirmReplace ? '<div class="msg warn" style="margin-top:10px"><span class="ic">${mi("error")}</span>This replaces the README.md in the project. Press “Replace README.md” again to confirm.</div>' : ""}`;
+      ${m.confirmReplace ? `<div class="msg warn" style="margin-top:10px"><span class="ic">${mi("error")}</span>This replaces the README.md in the project. Press “Replace README.md” again to confirm.</div>` : ""}`;
     foot = m.loading || (m.error && m.text === undefined) ? '<button class="ghost" data-m="close">Close</button>'
       : `<button class="ghost" data-m="close">Close</button><button class="secondary" data-m="copyreadme">Copy</button>${m.remote ? "" : `<button class="secondary" data-m="savedraft">Save as README.draft.md</button><button class="primary" data-m="savereadme">${m.hasReadme ? "Replace README.md" : "Save as README.md"}</button>`}`;
     root.innerHTML = dialog("README draft", m.name, body, foot).replace('class="dialog"', 'class="dialog wide"');
@@ -1417,7 +1444,7 @@ document.addEventListener("keydown", (e) => {
 
 // ── Setup flow (new project) ─────────────────────────────────────────────
 function renderSetup() {
-  ({ project: renderProject, review: renderReview, plan: renderPlan, ai: renderAi, outputs: renderOutputs, ready: renderReady }[S.screen] || renderProject)();
+  ({ project: renderProject, review: renderReview, plan: renderPlan, ai: renderAi, ready: renderReady }[S.screen] || renderProject)();
   stepper();
 }
 
@@ -1579,7 +1606,7 @@ function renderPlan() {
     <p class="lead clamp" title="${esc(p.summary)}">${esc(p.summary)}</p>
     <div class="plan-meta">
       ${p.source === "ai" ? `<span class="badge"><span class="sdot run"></span>By ${esc(p.plannedBy || planByText())}</span>` : '<span class="badge"><span class="sdot idle"></span>Standard plan</span>'}
-      <span style="display:flex;gap:6px;flex:none;margin-left:auto">${ai ? '<button class="ghost small" id="regen">${mi("refresh")}Rewrite</button>' : ""}<button class="ghost small" id="pickAi">${ai ? "Other AI" : "Use an AI"}</button></span>
+      <span style="display:flex;gap:6px;flex:none;margin-left:auto">${ai ? `<button class="ghost small" id="regen">${mi("refresh")}Rewrite</button>` : ""}<button class="ghost small" id="pickAi">${ai ? "Other AI" : "Use an AI"}</button></span>
     </div>
     ${p.note ? `<div class="msg info" style="margin-top:12px">${esc(p.note)}</div>` : ""}
     <div class="plan-body">${body}</div>
@@ -1608,7 +1635,7 @@ function renderPlan() {
     }
     S.outputs = outs.size ? [...outs] : ["assistant"];
     S.comments = comments;
-    S.keep = keep; S.keepTouched = true; S.autoFor = null;
+    S.keep = keep; S.keepFromPlan = true; S.customOpen = false;
     S.error = ""; S.screen = "ai"; render();
     toast("Plan applied — your choices are filled in");
   };
@@ -1637,11 +1664,10 @@ function renderProject() {
       </div>
       ${errorBox()}
     </div>
-    <div class="actions"><span></span><button class="primary" id="next">Next</button></div>`;
+    <div class="actions"><button class="ghost" id="health" title="Scores the comments, README and AI-assistant files that are there today, and can write a plan to fix them. No AI is needed for the check.">${mi("search")}Check the current docs first</button><button class="primary" id="next">Next</button></div>`;
   const src = document.getElementById("src");
   src.focus();
   src.oninput = () => { S.source = src.value; document.getElementById("branchBox").classList.toggle("hidden", !isUrl(S.source)); };
-  src.onkeydown = (e) => { if (e.key === "Enter") next(); };
   const br = document.getElementById("branch"); br.oninput = () => { S.branch = br.value; };
   const lastBtn = document.getElementById("last"); if (lastBtn) lastBtn.onclick = () => { S.source = last; renderProject(); };
   const browse = document.getElementById("browse");
@@ -1650,14 +1676,16 @@ function renderProject() {
     try { const r = await call("/api/browse", {}); if (r.path) { S.source = r.path; S.error = ""; } } catch (e) { S.error = e.message; }
     renderProject();
   };
-  const next = async () => {
+  const next = async (screen) => {
     try {
       const r = await call("/api/check-source", { source: S.source });
       if (r.problem) { S.error = r.problem; return renderProject(); }
     } catch (e) { S.error = e.message; return renderProject(); }
-    S.error = ""; S.screen = "review"; render();
+    S.error = ""; S.screen = screen; render();
   };
-  document.getElementById("next").onclick = next;
+  src.onkeydown = (e) => { if (e.key === "Enter") next("ai"); };
+  document.getElementById("next").onclick = () => next("ai");
+  document.getElementById("health").onclick = () => next("review");
 }
 
 const aiIconName = (o) => o.provider === "none" ? "block" : o.where === "local" ? "computer" : o.where === "cloud" ? "cloud" : "dns";
@@ -1695,14 +1723,18 @@ function renderAi() {
   });
   document.getElementById("recheck").onclick = () => { S.looking = true; renderAi(); refreshAi().catch((e) => { S.error = e.message; }).finally(() => { S.looking = false; renderAi(); }); };
   const other_ = document.getElementById("otherModel"); if (other_) other_.oninput = () => { S.model[S.ai] = other_.value.trim(); updateNext(); };
-  const key = document.getElementById("apiKey"); if (key) key.oninput = () => { form().apiKey = key.value.trim(); updateNext(); };
+  const key = document.getElementById("apiKey"); if (key) {
+    key.oninput = () => { form().apiKey = key.value.trim(); updateNext(); };
+    // A server's model list often needs the key: look again once it's pasted.
+    key.onchange = () => { if (option().provider === "openai" && ((option().preset && option().preset.baseUrl) || form().baseUrl)) { delete S.models[S.ai]; loadModels(S.ai); } };
+  }
   const url = document.getElementById("baseUrl"); if (url) {
     url.oninput = () => { form().baseUrl = url.value.trim(); updateNext(); };
     url.onchange = () => { delete S.models[S.ai]; loadModels(S.ai); };
   }
   const region = document.getElementById("region"); if (region) region.onchange = () => { S.region = region.value.trim(); delete S.models[S.ai]; loadModels(S.ai); };
   const fix = document.getElementById("fix"); if (fix) fix.onclick = () => runFix(fix.dataset.fix);
-  document.getElementById("back").onclick = () => { S.error = ""; S.screen = S.review && S.review.data ? "plan" : "review"; render(); };
+  document.getElementById("back").onclick = () => { S.error = ""; S.screen = S.returnToPlan ? "plan" : "project"; render(); };
   document.getElementById("next").onclick = testAndContinue;
 }
 
@@ -1744,6 +1776,7 @@ function aiDetails(o) {
   if (fields(o).includes("region")) inputs.push(`<div><label class="field" for="region">AWS region</label><input id="region" type="text" style="max-width:260px" value="${esc(S.region)}" spellcheck="false"></div>`);
   if (inputs.length) html += `<div class="fields">${inputs.join("")}</div>`;
   if (fields(o).includes("baseUrl") && !form().baseUrl) return html;
+  if (needsKeyFirst(o)) return html + '<div class="hint">Paste the key to see the models you can use.</div>';
   const models = S.models[o.id];
   if (!models) return html + '<div class="hint"><span class="spinner inline"></span>Looking up models…</div>';
   const chosen = S.model[o.id];
@@ -1758,6 +1791,9 @@ function aiDetails(o) {
   return html;
 }
 
+/** A hosted service (Gemini, Mistral…) only lists its models to callers with a key. */
+const needsKeyFirst = (o, id = o.id) => Boolean(o.preset && o.preset.baseUrl && fields(o).includes("apiKey") && !form(id).apiKey);
+
 function aiReady() {
   const o = option();
   if (!o || S.busy) return false;
@@ -1767,6 +1803,8 @@ function aiReady() {
   if (o.status === "setup" && !f.some((x) => x === "apiKey" || x === "baseUrl")) return false;
   if (f.includes("baseUrl") && !form().baseUrl) return false;
   if (f.includes("apiKey") && o.id !== "custom" && !form().apiKey) return false;
+  // A service that listed no models with this key: let the connection test say why (usually the key).
+  if (o.preset && o.preset.baseUrl && S.models[o.id] && !S.models[o.id].length) return true;
   return Boolean(S.model[o.id]);
 }
 
@@ -1780,6 +1818,7 @@ async function loadModels(id) {
   const o = option(id);
   if (!o || o.provider === "none" || o.fix || (o.status === "setup" && !fields(o).length)) return;
   if (fields(o).includes("baseUrl") && !form(id).baseUrl) return;
+  if (needsKeyFirst(o, id)) return;
   try {
     const models = o.models || await call("/api/models", { provider: o.provider, region: S.region, baseUrl: (o.preset && o.preset.baseUrl) || form(id).baseUrl, apiKey: form(id).apiKey });
     S.models[id] = models;
@@ -1822,7 +1861,7 @@ function llmChoice() {
 }
 
 async function testAndContinue() {
-  if (option()?.provider === "none") { if (S.returnToPlan) { S.returnToPlan = false; S.fixPlan = null; S.screen = "plan"; return render(); } S.screen = "outputs"; return render(); }
+  if (option()?.provider === "none") { if (S.returnToPlan) { S.returnToPlan = false; S.fixPlan = null; S.screen = "plan"; return render(); } S.screen = "ready"; return render(); }
   S.busy = true; S.error = ""; renderAi();
   try {
     const r = await call("/api/test", { llm: llmChoice() });
@@ -1830,7 +1869,7 @@ async function testAndContinue() {
     if (r.problem) { S.error = r.problem; return renderAi(); }
     toast("✓ Connected");
     if (S.returnToPlan) { S.returnToPlan = false; S.fixPlan = null; S.screen = "plan"; return render(); }
-    S.screen = "outputs"; render();
+    S.screen = "ready"; render();
   } catch (e) { S.busy = false; S.error = e.message; renderAi(); }
 }
 
@@ -1847,12 +1886,6 @@ const COMMENT_UI = {
   branch: { t: "Comments on a new branch", s: "Review, then merge", i: mi("call_split"), c: "lilac" },
   direct: { t: "Comments in my files", s: "Undo with git checkout", i: mi("edit"), c: "peach" },
 };
-const KEEP_UI = {
-  commit: { t: "After each commit", s: "Runs in the background", i: mi("commit"), c: "mint" },
-  save: { t: "While I work", s: "Seconds after you edit", i: mi("show_chart"), c: "sky" },
-  both: { t: "Both", s: "Live, plus per commit", i: mi("layers"), c: "lilac" },
-  manual: { t: "Only when I run it", s: "Nothing automatic", i: mi("play_arrow"), c: "stone" },
-};
 const choiceTile = (ui, full, { sel, multi, attr, disabled, note, rec }) => `
   <button class="tile ${sel ? "sel" : ""} ${multi ? "multi" : ""}" ${attr} title="${esc(full)}" aria-pressed="${sel}" ${disabled ? "disabled" : ""}>
     <span class="t-head"><span class="t-ic ${ui.c || "stone"}">${ui.i}</span><span class="t-title">${esc(ui.t)}</span><span class="t-check" aria-hidden="true"></span></span>
@@ -1861,87 +1894,119 @@ const choiceTile = (ui, full, { sel, multi, attr, disabled, note, rec }) => `
   </button>`;
 const block = (n, title, sum, body) => `<section class="card blk"><header class="blk-h"><span class="blk-n">${n}</span><h2>${title}</h2>${sum ? `<span class="blk-sum">${sum}</span>` : ""}</header>${body}</section>`;
 
-function renderOutputs() {
-  stepper(3);
-  const outs = S.setup.outputs;
+/** Ready-made choices — the same as PRESETS in src/app/session.ts. "Customize" opens the details. */
+const PRESET_UI = [
+  { id: "recommended", t: "Docs for people and AI", s: "AGENTS.md, llms.txt + a website", full: "AGENTS.md and llms.txt for AI assistants, and a website for people. Your code isn't changed.", i: mi("auto_awesome"), c: "lilac", outputs: ["assistant", "website"], comments: "off", rec: true },
+  { id: "ai", t: "Only for AI assistants", s: "AGENTS.md + llms.txt", full: "AGENTS.md and llms.txt for Claude Code, Copilot, Cursor and other coding agents. Your code isn't changed.", i: mi("smart_toy"), c: "sky", outputs: ["assistant"], comments: "off" },
+  { id: "comments", t: "Docs + comments in the code", s: "Plus doc comments, on a new branch", full: "Everything in the recommended option, plus a doc comment on every function and class — committed on a new git branch you review and merge. Your current branch isn't touched.", i: mi("call_split"), c: "mint", outputs: ["assistant", "website"], comments: "branch" },
+];
+const samePick = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+const currentPreset = () => (PRESET_UI.find((p) => p.comments === S.comments && samePick(p.outputs, S.outputs)) || {}).id || "custom";
+/** What the prepared run was made with — when the choices change, Start prepares it again. */
+const choiceKey = () => JSON.stringify([S.source.trim(), S.branch.trim(), S.ai, S.model[S.ai] || "", [...S.outputs].sort(), S.comments, S.outputRoot.trim()]);
+
+function renderReady() {
+  if (!S.summary && !S.error && S.summaryKey !== choiceKey()) { prepare(); }
+  if (S.autoFor !== S.source) loadAutoOptions();
+  const preset = currentPreset();
+  const custom = S.customOpen;
+  const s = S.summary;
+  const time = !s ? `<span class="hint"><span class="spinner inline"></span>${esc(S.status || "Reading the code…")}</span>`
+    : s.time ? `${esc(s.time)} <small>· up to ${nf(s.aiRequests)} AI answers${s.reused ? " · " + nf(s.reused) + " already done last time" : ""}</small>`
+    : s.reused ? "A few seconds <small>· nothing changed since last time</small>" : "A few seconds";
+  const outs = S.outputs.map((id) => (OUT_UI[id] || {}).t || id);
+  if (S.comments !== "off") outs.push((COMMENT_UI[S.comments] || {}).t);
   const comment = S.setup.comments.find((c) => c.id === S.comments);
   app.innerHTML = `
-    <h1>Choose your docs</h1>
-    <p class="lead">Four quick choices. Hover any option for details.</p>
-    ${block(1, "What to create", S.outputs.length ? plural(S.outputs.length, "file type") : '<span style="color:var(--bad)">Pick at least one</span>',
-      `<div class="opt-grid four">${outs.map((o) => choiceTile(OUT_UI[o.id] || { t: o.title, s: "", i: "" }, o.subtitle, { sel: S.outputs.includes(o.id), multi: true, attr: `data-out="${o.id}"` })).join("")}</div>`)}
-    ${block(2, "Your code", comment ? esc((COMMENT_UI[comment.id] || {}).t || comment.title) : "",
-      `<div class="opt-grid three">${S.setup.comments.map((c) => choiceTile(COMMENT_UI[c.id] || { t: c.title, s: "", i: "" }, c.subtitle, { sel: S.comments === c.id, attr: `data-comments="${c.id}"` })).join("")}</div>
-       <p class="hint blk-note">Existing comments are never changed.</p>`)}
-    ${keepSection()}
-    ${block(4, "Save to", "", `<div class="row">
-        <input id="outRoot" type="text" autocomplete="off" spellcheck="false" value="${esc(S.outputRoot)}">
-        ${S.setup.canBrowse ? '<button class="secondary" id="browseOut">Browse…</button>' : ""}
-      </div>
-      <div class="path-line" id="folderPreview">${folderPreview()}</div>`)}
-    <div class="getline">${youGet()}</div>
+    <h1>What would you like?</h1>
+    <p class="lead">Pick one — you can change it any time. Nothing is sent to the AI until you press Start.</p>
+    <div class="opt-grid three">${PRESET_UI.map((p) => choiceTile(p, p.full, { sel: preset === p.id, attr: `data-preset="${p.id}"`, rec: p.rec })).join("")}</div>
+    <details class="explain" id="customize" ${custom ? "open" : ""}><summary>Customize${preset === "custom" ? " · your own choices are selected" : " · files, code comments, where to save"}</summary>
+      ${block(1, "Doc files", S.outputs.length ? plural(S.outputs.length, "file type") : '<span style="color:var(--bad)">Pick at least one</span>',
+        `<div class="opt-grid four">${S.setup.outputs.map((o) => choiceTile(OUT_UI[o.id] || { t: o.title, s: "", i: "" }, o.subtitle, { sel: S.outputs.includes(o.id), multi: true, attr: `data-out="${o.id}"` })).join("")}</div>`)}
+      ${block(2, "Your code", comment ? esc((COMMENT_UI[comment.id] || {}).t || comment.title) : "",
+        `<div class="opt-grid three">${S.setup.comments.map((c) => choiceTile(COMMENT_UI[c.id] || { t: c.title, s: "", i: "" }, c.subtitle, { sel: S.comments === c.id, attr: `data-comments="${c.id}"` })).join("")}</div>
+         <p class="hint blk-note">Existing comments are never changed.</p>`)}
+      ${block(3, "Save to", "", `<div class="row">
+          <input id="outRoot" type="text" autocomplete="off" spellcheck="false" value="${esc(S.outputRoot)}">
+          ${S.setup.canBrowse ? '<button class="secondary" id="browseOut">Browse…</button>' : ""}
+        </div>
+        <div class="path-line" id="folderPreview">${folderPreview()}</div>`)}
+    </details>
+    <div class="card" style="margin-top:18px">
+      <dl class="summary">
+        <dt>Project</dt><dd>${s ? `${esc(s.projectName)} <small>· ${esc(s.projectSize)}</small>` : esc(S.source)}</dd>
+        <dt>AI</dt><dd>${s ? esc(s.ai) : esc((option() || {}).title || "")}</dd>
+        <dt>Time</dt><dd>${time}</dd>
+        <dt>You get</dt><dd>${esc(outs.join(", ") || "—")}</dd>
+        ${S.keepFromPlan && S.keep !== "manual" && !isUrl(S.source) ? `<dt>Afterwards</dt><dd>Keep the docs up to date ${S.keep === "both" ? "after every commit and while you work" : S.keep === "commit" ? "after every commit" : "while you work"} <small>· from the plan</small></dd>` : ""}
+        <dt>Saved in</dt><dd class="path">${s && S.summaryKey === choiceKey() ? esc(s.outputDir) : esc(S.outputRoot)}${s && s.continuing ? '<br><small>Continuing where the last run stopped.</small>' : ""}</dd>
+      </dl>
+    </div>
+    ${s && s.tip ? `<div class="msg warn">${mi("lightbulb")} ${esc(s.tip)}</div>` : ""}
     ${errorBox()}
     <div class="actions">
       <button class="ghost" id="back">${mi("arrow_back")}Back</button>
-      <button class="primary" id="next" ${S.outputs.length ? "" : "disabled"}>Next</button>
+      <button class="primary big" id="start" ${S.outputs.length && (s || S.error) && !S.busy ? "" : "disabled"}>${S.busy ? "Getting ready…" : "Start"}</button>
     </div>`;
-  app.querySelectorAll("[data-keep]").forEach((b) => b.onclick = () => { S.keep = b.dataset.keep; S.keepTouched = true; renderOutputs(); });
-  app.querySelectorAll("[data-ci]").forEach((b) => b.onclick = () => {
-    const id = b.dataset.ci;
-    S.ci = S.ci.includes(id) ? S.ci.filter((x) => x !== id) : [...S.ci, id];
-    renderOutputs();
+  const det = document.getElementById("customize"); det.ontoggle = () => { S.customOpen = det.open; };
+  app.querySelectorAll("[data-preset]").forEach((b) => b.onclick = () => {
+    const p = PRESET_UI.find((x) => x.id === b.dataset.preset);
+    S.outputs = [...p.outputs]; S.comments = p.comments; S.error = ""; renderReady();
   });
-  if (S.autoFor !== S.source) loadAutoOptions();
   app.querySelectorAll("[data-out]").forEach((b) => b.onclick = () => {
     const id = b.dataset.out;
     S.outputs = S.outputs.includes(id) ? S.outputs.filter((x) => x !== id) : [...S.outputs, id];
-    renderOutputs();
+    S.customOpen = true; renderReady();
   });
-  app.querySelectorAll("[data-comments]").forEach((b) => b.onclick = () => { S.comments = b.dataset.comments; renderOutputs(); });
+  app.querySelectorAll("[data-comments]").forEach((b) => b.onclick = () => { S.comments = b.dataset.comments; S.customOpen = true; renderReady(); });
   const outRoot = document.getElementById("outRoot");
   outRoot.oninput = () => { S.outputRoot = outRoot.value; document.getElementById("folderPreview").innerHTML = folderPreview(); };
   const browseOut = document.getElementById("browseOut");
   if (browseOut) browseOut.onclick = async () => {
     browseOut.disabled = true; browseOut.textContent = "Choose in the window…";
     try { const r = await call("/api/browse", { purpose: "output" }); if (r.path) S.outputRoot = r.path; } catch (e) { S.error = e.message; }
-    renderOutputs();
+    renderReady();
   };
-  document.getElementById("back").onclick = () => { S.error = ""; S.screen = "ai"; render(); };
-  document.getElementById("next").onclick = plan;
+  document.getElementById("back").onclick = async () => { await call("/api/reset", {}).catch(() => {}); S.summary = null; S.summaryKey = null; S.error = ""; S.screen = "ai"; render(); };
+  document.getElementById("start").onclick = start;
 }
 
-/** One line summing up the choices, right above Next. */
-function youGet() {
-  const outs = S.outputs.map((id) => (OUT_UI[id] || {}).t || id);
-  const code = (COMMENT_UI[S.comments] || {}).t;
-  const keep = S.autoOptions && !S.autoOptions.remote ? (KEEP_UI[S.keep] || {}).t : "";
-  const chips = [...outs.map((t) => `<span class="gchip">${esc(t)}</span>`), code ? `<span class="gchip soft">${esc(code)}</span>` : "", keep ? `<span class="gchip soft">${mi("sync")}${esc(keep)}</span>` : "", S.ci.length ? `<span class="gchip soft">CI · ${S.ci.length}</span>` : ""].filter(Boolean);
-  return `<span class="gl-l">You'll get</span>${chips.length ? chips.join("") : '<span class="hint">Nothing yet — pick a file type above.</span>'}`;
+/** Read the code and estimate the run (no AI requests yet). */
+async function prepare() {
+  const key = choiceKey();
+  S.summaryKey = key; S.summary = null; S.error = ""; S.status = "Reading the code…";
+  try {
+    const summary = await call("/api/plan", { source: S.source.trim(), branch: S.branch.trim() || undefined, llm: llmChoice(), outputs: S.outputs, comments: S.comments, outputRoot: S.outputRoot.trim() || undefined, keep: S.keep, ci: [] });
+    if (S.summaryKey !== key) return;
+    S.summary = summary;
+  } catch (e) { if (S.summaryKey === key) S.error = e.message; }
+  if (S.view === "setup" && S.screen === "ready") renderReady();
 }
 
-/** "Keep docs fresh" — what's possible depends on the project (commits need git; a link can't be watched). */
-function keepSection() {
-  const a = S.autoOptions;
-  if (!a) return block(3, "Keep docs fresh", "", '<p class="hint" style="margin:0">Checking this project…</p>');
-  if (a.remote) return block(3, "Keep docs fresh", "", '<p class="hint" style="margin:0">Automatic updates need the project on this computer. For a repository link, run <code>docagent ci init</code> in a clone.</p>');
-  const st = a.status;
-  const now = st && st.latest ? (st.upToDate ? '<span class="st ready"><i></i>Up to date now</span>' : `<span class="st fixable"><i></i>${plural(st.commitsBehind || 0, "commit")} behind</span>`) : '<span class="st"><i></i>Not documented yet</span>';
-  const tiles = S.setup.keepChoices.map((c) => {
-    const blocked = (c.id === "commit" || c.id === "both") ? a.commit : null;
-    return choiceTile(KEEP_UI[c.id] || { t: c.title, s: "", i: "" }, blocked || c.subtitle, { sel: S.keep === c.id, attr: `data-keep="${c.id}"`, disabled: Boolean(blocked), note: blocked ? "Needs a git repository" : "", rec: c.id === "commit" && !blocked });
-  }).join("");
-  const ci = S.setup.ciTargets.map((t) => `<button class="chip ${S.ci.includes(t.id) ? "on" : ""}" data-ci="${t.id}">${S.ci.includes(t.id) ? mi("check") : ""}${esc(t.title)}</button>`).join("");
-  return block(3, "Keep docs fresh", now, `<div class="opt-grid four">${tiles}</div>
-    <div class="ci-row"><span class="hint">Also update in CI <span title="Adds a workflow file that updates the docs on every push to the main branch. Existing files are never overwritten.">${mi("info", "xs")}</span></span><div>${ci}</div></div>`);
+async function start() {
+  S.busy = true; S.error = ""; renderReady();
+  try {
+    // Choices changed since the estimate: prepare the run again with the new ones.
+    if (S.summaryKey !== choiceKey() || !S.summary) {
+      await call("/api/reset", {}).catch(() => {});
+      await prepare();
+      if (!S.summary) { S.busy = false; return renderReady(); }
+    }
+    // A quick run can finish before this answer arrives — then the events have already moved on.
+    await call("/api/start", {});
+    S.outcome = null; S.busy = false; S.summary = null; S.summaryKey = null;
+    if (S.view === "setup") go("project", S.job.projectId || null, "overview");
+  } catch (err) { S.busy = false; S.error = err.message; renderReady(); }
 }
 
+/** What follows automatically after the run. Without a plan saying otherwise, whatever is set up now stays as it is. */
 async function loadAutoOptions() {
-  S.autoFor = S.source; S.autoOptions = null; S.keepTouched = false;
+  S.autoFor = S.source; S.autoOptions = null;
   try {
     S.autoOptions = await call("/api/auto-options", { source: S.source });
-    if (!S.keepTouched) S.keep = S.autoOptions.remote ? "manual" : S.autoOptions.current !== "manual" ? S.autoOptions.current : S.autoOptions.commit ? "manual" : "commit";
-  } catch { S.autoOptions = { remote: true }; }
-  if (S.screen === "outputs") renderOutputs();
+    if (!S.keepFromPlan) S.keep = S.autoOptions.remote ? "manual" : S.autoOptions.current;
+  } catch { S.autoOptions = { remote: true }; if (!S.keepFromPlan) S.keep = "manual"; }
 }
 
 /** What the run folder will look like, so it's clear where to find each run later. */
@@ -1952,57 +2017,6 @@ function folderPreview() {
   const when = d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + "_" + p(d.getHours()) + p(d.getMinutes()) + p(d.getSeconds());
   const ai = (option() && option().provider !== "none" ? (S.model[S.ai] || option().provider) : "no-ai").replace(/^(global|us|eu|apac)\.anthropic\./, "").replace(/[^A-Za-z0-9.]+/g, "-");
   return `<span class="pl-k">This run →</span> ${esc(root)}/<b>${esc(project)}</b>/<b>${esc(when)}_…_${esc(ai)}</b>/ <span class="pl-k">· “latest” always points to the newest run</span>`;
-}
-
-async function plan(fresh) {
-  S.screen = "ready"; S.summary = null; S.error = ""; S.status = "Getting ready…"; render();
-  try {
-    S.summary = await call("/api/plan", { source: S.source.trim(), branch: S.branch.trim() || undefined, llm: llmChoice(), outputs: S.outputs, comments: S.comments, outputRoot: S.outputRoot.trim() || undefined, keep: S.keep, ci: S.ci, fresh: fresh === true });
-  } catch (e) { S.error = e.message; }
-  render();
-}
-
-function renderReady() {
-  stepper(4);
-  if (!S.summary && !S.error) {
-    app.innerHTML = `<div class="card center"><div class="spinner"></div><div id="status">${esc(S.status || "Getting ready…")}</div>
-      <div class="hint" style="margin-top:6px">Big projects can take a moment — nothing is sent to the AI yet.</div></div>`;
-    return;
-  }
-  if (!S.summary) {
-    app.innerHTML = `<h1>That didn't work</h1>${errorBox()}<div class="actions"><button class="ghost" id="back">${mi("arrow_back")}Back</button><span></span></div>`;
-    document.getElementById("back").onclick = () => { S.error = ""; S.screen = "project"; render(); };
-    return;
-  }
-  const s = S.summary;
-  const time = s.time
-    ? `${esc(s.time)} <small>· up to ${nf(s.aiRequests)} AI answers${s.reused ? " · " + nf(s.reused) + " already done last time" : ""}</small>`
-    : s.reused ? "A few seconds <small>· nothing changed since last time</small>" : "A few seconds";
-  app.innerHTML = `
-    <h1>Ready to go</h1>
-    <p class="lead">Here's the plan. Nothing has been sent to the AI yet.</p>
-    <div class="card">
-      <dl class="summary">
-        <dt>Project</dt><dd>${esc(s.projectName)} <small>· ${esc(s.projectSize)}</small></dd>
-        <dt>AI</dt><dd>${esc(s.ai)}</dd>
-        <dt>Time</dt><dd>${time}</dd>
-        <dt>You get</dt><dd>${esc(s.creates.join(", "))}</dd>
-        ${S.keep !== "manual" && S.autoOptions && !S.autoOptions.remote ? `<dt>Afterwards</dt><dd>Keep the docs up to date ${S.keep === "both" ? "after every commit and while you work" : S.keep === "commit" ? "after every commit" : "while you work"}</dd>` : ""}
-        ${S.ci.length ? `<dt>CI</dt><dd>${esc(S.ci.map((id) => (S.setup.ciTargets.find((t) => t.id === id) || {}).title).join(", "))}</dd>` : ""}
-        <dt>Saved in</dt><dd class="path">${esc(s.outputDir)}${s.continuing ? '<br><small>Continuing where the last run stopped.</small>' : ""}</dd>
-      </dl>
-    </div>
-    ${s.tip ? `<div class="msg warn">${mi("lightbulb")} ${esc(s.tip)}</div>` : ""}
-    <div class="actions">
-      <button class="ghost" id="back">${mi("arrow_back")}Change something</button>
-      <button class="primary big" id="start">Start</button>
-    </div>`;
-  document.getElementById("back").onclick = async () => { await call("/api/reset", {}).catch(() => {}); S.screen = "outputs"; render(); };
-  document.getElementById("start").onclick = async (e) => {
-    e.target.disabled = true;
-    // A quick run can finish before this answer arrives — then the events have already moved on.
-    try { await call("/api/start", {}); S.outcome = null; if (S.view === "setup") go("project", S.job.projectId || null, "overview"); } catch (err) { S.error = err.message; e.target.disabled = false; render(); }
-  };
 }
 
 function autoResult(a) {
@@ -2051,12 +2065,13 @@ function autoResult(a) {
   document.getElementById("navSettings").onclick = openConnections;
 
   listen();
-  await loadProjects();
+  // Route first: the project list can take a while, and anything clicked meanwhile must not be undone.
   const q = new URLSearchParams(location.search);
   const view = ["project", "setup"].includes(q.get("view")) ? q.get("view") : "dashboard";
   history.replaceState({ view, id: q.get("project"), tab: q.get("tab") }, "", location.href);
   if (view === "setup") S.screen = "project";
   go(view, q.get("project"), q.get("tab") || "overview", { push: false });
+  await loadProjects();
   setInterval(() => {
     if (document.hidden || S.modal) return;
     loadProjects();

@@ -55,7 +55,7 @@ describe("browser UI server", () => {
   it("serves the settings button and lists what a rescan checks", async () => {
     expect((await request(`${base}/`)).body).toContain('id="navSettings"');
     const places = scanPlaces().join(" | ");
-    for (const app of ["Ollama", "LM Studio", "Jan", "LiteLLM", "GPT4All", "KoboldCpp", "vLLM", "llama.cpp", "AWS", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"]) expect(places).toContain(app);
+    for (const app of ["Ollama", "LM Studio", "Jan", "LiteLLM", "GPT4All", "KoboldCpp", "vLLM", "llama.cpp", "AWS", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "Codex"]) expect(places).toContain(app);
   });
 
   it("recognises AI apps it can't call and says what to use instead", () => {
@@ -66,7 +66,7 @@ describe("browser UI server", () => {
       fs.writeFileSync(path.join(bin, "codex"), ""); fs.writeFileSync(path.join(bin, "claude"), "");
       fs.writeFileSync(path.join(home, ".codex", "config.toml"), 'model_provider = "amazon-bedrock"\n');
       const found = findAiApps({ home, pathDirs: [bin], apps });
-      expect(found.find((a) => a.name === "Codex")?.kind).toBe("aws");
+      expect(found.find((a) => a.name === "Codex")?.note).toMatch(/pick “Codex on this computer”/);
       expect(found.find((a) => a.name === "Claude Code")).toBeTruthy();
       expect(found.find((a) => a.name === "ChatGPT desktop app")?.kind).toBe("chat");
       expect(found.some((a) => a.name === "Claude desktop app")).toBe(false);

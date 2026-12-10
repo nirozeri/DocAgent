@@ -18,6 +18,7 @@ Requirements: Node.js 20+ and git. For a free, local AI install [Ollama](https:/
 ```bash
 npm run lint    # type-check src and tests
 npm test        # unit + integration tests (the AI is mocked — no keys needed)
+npm run test:e2e # browser smoke test of the setup flow (needs Google Chrome)
 npm run build
 ```
 
@@ -47,6 +48,7 @@ src/ui          local browser UI (server + single page)
 ### Common contributions
 
 - **A new language** — add a tree-sitter grammar mapping in `src/parsers/tree-sitter.ts` (or a fallback in `src/parsers/regex.ts`) and the doc-comment style in `src/inline/render.ts`. Add fixtures under `tests/fixtures`.
+- **A new hosted service with an OpenAI-compatible API** (Gemini, Mistral, …) — one entry in `KNOWN_SERVICES` in `src/llm/services.ts`.
 - **A new AI provider** — implement it in `src/llm/index.ts` and add an entry to `PROVIDER_CATALOG` in `src/app/ai.ts` so the setup screens can find it.
 - **A new output format** — add a writer in `src/outputs/` and register it in `src/outputs/index.ts`.
 - **A new CI system** — add a template in `src/auto/ci.ts`.

@@ -154,7 +154,7 @@ describe("LLM providers", () => {
       it("maps 401", async () => {
         process.env["OPENAI_API_KEY"] = "bad";
         global.fetch = vi.fn().mockImplementation(() => jsonResponse({}, 401, "Unauthorized")) as unknown as typeof fetch;
-        await expect(new OpenAIProvider({ provider: "openai", model: "m" }).check()).rejects.toThrow(/key was rejected/);
+        await expect(new OpenAIProvider({ provider: "openai", model: "m" }).check()).rejects.toThrow(/OpenAI rejected the API key/);
       });
 
       it("maps 404", async () => {

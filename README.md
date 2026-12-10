@@ -21,19 +21,21 @@ docagent ui                 # in your browser
 docagent                    # or in the terminal
 ```
 
-Both ask the same five things, each with a sensible default — after a quick review of the docs you already have:
+Both ask three things, each with a sensible default:
 
 1. **Which project** — a folder on your computer or a GitHub/GitLab link (it's downloaded automatically).
+2. **Which AI** — DocAgent lists what's **ready to use**: AI apps running on your computer (Ollama, LM Studio, Jan, vLLM, llama.cpp) and accounts you're already signed in to (AWS, or an `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`). **Set up another** covers the rest: an Anthropic or OpenAI API key, or any OpenAI-compatible server. DocAgent can start Ollama and download a model for you, and tests the connection before anything starts. New providers are added in `PROVIDER_CATALOG` (`src/app/ai.ts`).
+3. **What you'd like** — pick one:
+   - **Docs for people and AI** (recommended) — `AGENTS.md`, `llms.txt` and a website. Your code isn't changed.
+   - **Only for AI assistants** — `AGENTS.md` and `llms.txt`.
+   - **Docs + comments in the code** — also a doc comment on every function and class, on a new git branch.
+   - **Customize** — Markdown, a README draft, comments written straight into your files, another output folder.
 
-   **Review** — before anything is configured, DocAgent looks at the documentation that's already there: doc-comment coverage (overall, public API, weakest folders; tests not counted), short comments and undescribed parameters, the README (length, install/usage and overview sections), AI-assistant files (`AGENTS.md`, `CLAUDE.md`, Copilot/Cursor rules, `llms.txt`), a docs folder, and how many commits the README is behind. You get a score per area, what needs work, and an ordered plan — DocAgent's steps (and what you'd do yourself afterwards). No AI is used for the review.
+Next to these choices DocAgent shows what it found: project size, which AI, **how long it will take** and where the docs go. It waits for you to press Start. While it runs you see each level being built, what the AI is working on and the time left. You can pause at any time (Ctrl+C in the terminal, or the Pause button); your progress is saved and the next run continues where it stopped. Your choices and the AI's measured speed are remembered for next time (API keys never are).
 
-   **Plan** — "Create a plan to fix" has the AI you pick write a plan for this project from the review's facts: why each step matters here, what to do first (Now / Next / Later), concrete actions naming the folders, functions and README sections involved, and the manual steps worth doing yourself (with rough effort). DocAgent's own steps are fixed — the AI explains and orders them but can't add or change what DocAgent does — so ticking them simply fills in the next questions. Without an AI (or if its answer can't be used) you get DocAgent's standard plan. Also available on its own: `docagent assess [path]` (review only) and `docagent assess --plan [--ai …]` (`--json` for scripts).
-2. **Who writes the explanations** — under **Ready to use**, DocAgent lists what it found: AI apps running on your computer (Ollama, LM Studio, Jan, vLLM, llama.cpp) and accounts you're already signed in to (AWS, or an `ANTHROPIC_API_KEY` / `OPENAI_API_KEY`). **Configure other providers** covers the rest: an Anthropic or OpenAI API key, or any OpenAI-compatible server address. DocAgent can start Ollama and download a model for you, lists the models you can use, and tests the connection before anything starts. New providers are added in `PROVIDER_CATALOG` (`src/app/ai.ts`).
-3. **Which doc files, and where** — docs for AI assistants, a website, Markdown files, and/or a **README draft**, and the folder to save them in.
-4. **Comments in the code** — only new doc files (your code isn't changed), doc comments on a new git branch, or doc comments written straight into your files.
-5. **Keep them up to date** — after every commit, while you work, both, or only when you run DocAgent; optionally also in CI.
+When the first run is done, DocAgent offers to **keep the docs fresh** — after every commit (git hooks), in GitHub Actions, or not now. See [Keeping docs up to date](#keeping-docs-up-to-date).
 
-It then shows the plan — project size, which AI, **how long it will take** and what you'll get — and waits for you to press Start. While it runs you see each level being built, what the AI is working on and the time left. You can pause at any time (Ctrl+C in the terminal, or the Pause button); your progress is saved and the next run continues where it stopped. Your choices and the AI's measured speed are remembered for next time (API keys never are).
+**Check the current docs first (optional)** — "Check the current docs first" on the first screen, or `docagent review [path]`, scores what's already there without any AI: doc-comment coverage (overall, public API, weakest folders; tests not counted), short comments and undescribed parameters, the README (length, install/usage and overview sections), AI-assistant files (`AGENTS.md`, `CLAUDE.md`, Copilot/Cursor rules, `llms.txt`), a docs folder, and how many commits the README is behind. "Create a plan to fix" then has the AI you pick write a plan for this project from those facts — what to do Now / Next / Later, naming the folders, functions and README sections involved, and the steps worth doing yourself. DocAgent's own steps are fixed (the AI explains and orders them but can't change what DocAgent does), and "Use this plan" fills in the choices for you. `docagent review --plan [--ai …]` does the same in the terminal (`--json` for scripts).
 
 The browser version runs on your computer only (`127.0.0.1`) and is protected by a one-time key in the link it opens.
 
@@ -46,6 +48,13 @@ docagent ./my-repo --ai ollama --model qwen2.5-coder:7b --yes
 # Remote repo, Claude, AI-ready formats only
 export ANTHROPIC_API_KEY=...
 docagent https://github.com/org/repo.git --branch main --ai anthropic --formats ai --yes
+
+# Codex, with whatever model and sign-in it's set up with
+docagent . --ai codex --yes
+
+# Gemini (or Mistral, Groq, OpenRouter, … — any OpenAI-compatible service)
+export GEMINI_API_KEY=...
+docagent . --ai openai --base-url generativelanguage.googleapis.com --model gemini-2.5-flash --yes
 
 # LM Studio / vLLM (OpenAI-compatible)
 docagent . --ai openai --base-url http://localhost:1234/v1 --model qwen2.5-coder --yes
@@ -131,7 +140,7 @@ Optional `.docagent.yml` in the repo (command-line flags take precedence):
 
 ```yaml
 llm:
-  provider: anthropic        # ollama | anthropic | openai | bedrock
+  provider: anthropic        # ollama | anthropic | openai | bedrock | codex
   model: claude-sonnet-5-5
   apiKeyEnv: ANTHROPIC_API_KEY   # name of the env var holding the key — never put the key itself here
   maxTokens: 1024
@@ -147,7 +156,9 @@ concurrency: 5
 | `ollama` | none — install from [ollama.com](https://ollama.com), `ollama pull qwen2.5-coder:7b` |
 | `anthropic` | `ANTHROPIC_API_KEY` |
 | `openai` | `OPENAI_API_KEY` (not needed for local servers via `baseUrl`) |
+| `openai` + `baseUrl` | any OpenAI-compatible service or gateway. Gemini, Mistral, Groq, OpenRouter, DeepSeek, xAI and Together are recognised — paste just the host name, and their usual key variable (`GEMINI_API_KEY`, `MISTRAL_API_KEY`, …) is used |
 | `bedrock` | your normal AWS credentials (`aws configure`, SSO, or env vars) |
+| `codex` | none — uses the [Codex](https://github.com/openai/codex) CLI installed on your computer, with its own sign-in and model (`model: default`, or any model Codex accepts). Slower: every request runs `codex exec` (read-only, in an empty folder) |
 
 Cloned repos and remembered settings live in `~/.docagent` (override with `DOCAGENT_HOME`).
 

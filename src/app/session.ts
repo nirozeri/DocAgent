@@ -8,6 +8,7 @@ import { aiLabel, paramBillions } from "./ai.js";
 import { upsertProject } from "./projects.js";
 import { chooseRunFolder, markLatest, writeRun, readRun, type RunFolder, type RunRecord, type RunTrigger } from "./runs.js";
 import { humanDuration } from "./progress.js";
+import { CODEX_SECONDS_PER_ANSWER } from "../llm/codex.js";
 
 /**
  * The steps both front ends (terminal and browser) share: turn the user's
@@ -53,6 +54,24 @@ export function choicesFor(formats: OutputFormat[] | undefined): OutputChoice[] 
 }
 
 export { toInlineDocsMode };
+
+/**
+ * Ready-made answers to "what to create" and "should the code change", so a
+ * first run is one choice instead of two. Anything else is "custom".
+ */
+export type PresetId = "recommended" | "ai" | "comments";
+
+export const PRESETS: Array<{ id: PresetId; title: string; subtitle: string; outputs: OutputChoice[]; comments: InlineDocsMode }> = [
+  { id: "recommended", title: "Docs for people and AI", subtitle: "AGENTS.md, llms.txt and a website. Your code isn't changed.", outputs: ["assistant", "website"], comments: "off" },
+  { id: "ai", title: "Only for AI assistants", subtitle: "AGENTS.md and llms.txt for Claude, Copilot, Cursor and other coding agents. Your code isn't changed.", outputs: ["assistant"], comments: "off" },
+  { id: "comments", title: "Docs + comments in the code", subtitle: "Also adds a doc comment to every function and class, on a new git branch you review and merge.", outputs: ["assistant", "website"], comments: "branch" },
+];
+
+/** The preset these choices match, or "custom". */
+export function presetFor(outputs: OutputChoice[], comments: InlineDocsMode): PresetId | "custom" {
+  const same = (a: OutputChoice[], b: OutputChoice[]) => a.length === b.length && a.every((x) => b.includes(x));
+  return PRESETS.find((p) => p.comments === comments && same(p.outputs, outputs))?.id ?? "custom";
+}
 
 /** How the docs stay up to date after this run. */
 export type KeepChoice = "manual" | "commit" | "save" | "both";
@@ -120,6 +139,12 @@ export interface PreparedRun {
   resolved: ResolvedSource;
   plan: RunPlan;
   summary: PlanSummary;
+  /**
+   * The formats as chosen, before formats that others need are added (llms.txt
+   * links into the Markdown tree). Remembered as the user's choice, so "AI
+   * assistant files" doesn't come back as "AI assistant files + Markdown".
+   */
+  chosenFormats: OutputFormat[];
 }
 
 /** Everything shown on the "Ready to go" screen. */
@@ -183,7 +208,7 @@ export async function prepareRun(req: RunRequest, opts: { reporters?: Reporter[]
   const engine = new DocumentationEngine(config, { reporters: opts.reporters });
   opts.onStatus?.("Reading your code…");
   const plan = await engine.prepare();
-  return { source, folder, trigger: req.trigger ?? "manual", engine, config, resolved, plan, summary: summarize(plan, config, resolved, source, folder) };
+  return { source, folder, trigger: req.trigger ?? "manual", engine, config, resolved, plan, summary: summarize(plan, config, resolved, source, folder), chosenFormats: req.formats ?? settings.formats ?? config.formats };
 }
 
 function summarize(plan: RunPlan, config: ResolvedConfig, resolved: ResolvedSource, source: string, folder: RunFolder): PlanSummary {
@@ -254,7 +279,8 @@ export function estimateSeconds(requests: number, llm: LLMConfig, concurrency: n
     const b = paramBillions(llm.model) ?? 7;
     return Math.round(requests * (1 + 1.3 * b));
   }
-  return Math.round((requests * CLOUD_SECONDS_PER_ANSWER) / Math.max(1, concurrency));
+  const perAnswer = llm.provider === "codex" ? CODEX_SECONDS_PER_ANSWER : CLOUD_SECONDS_PER_ANSWER;
+  return Math.round((requests * perAnswer) / Math.max(1, concurrency));
 }
 
 function speedKey(llm: LLMConfig): string {
@@ -294,7 +320,7 @@ export async function executeRun(run: PreparedRun): Promise<EngineResult> {
     branch: resolved.cloned ? resolved.branch : undefined,
     outputRoot: path.dirname(folder.projectDir),
     llm: config.llm,
-    formats: config.formats,
+    formats: run.chosenFormats,
     inlineDocs: config.inlineDocs,
   };
   await upsertProject({ ...project, lastRunAt: record.startedAt }).catch(() => undefined);
@@ -328,7 +354,7 @@ export function rememberRun(
     source: resolved.cloned ? run.source : resolved.repoPath,
     outputRoot: path.dirname(run.folder.projectDir),
     llm: config.llm ?? { provider: "none", model: "" },
-    formats: config.formats,
+    formats: run.chosenFormats,
     inlineDocs: config.inlineDocs,
     speeds,
   });

@@ -1,6 +1,8 @@
 import type { LLMConfig, TokenUsage } from "../models/index.js";
 import { withRetry, DEFAULT_RETRY_CONFIG } from "./retry.js";
 import type { RetryContext } from "./retry.js";
+import { CODEX_DEFAULT_MODEL, findCodex, mapCodexError, runCodex } from "./codex.js";
+import { cleanModelId, knownService, normalizeBaseUrl, serviceKeyFromEnv } from "./services.js";
 
 export interface InferOptions {
   maxTokens?: number;
@@ -20,13 +22,14 @@ export interface LLMProvider {
   readonly model: string;
 }
 
-export type ProviderName = "ollama" | "bedrock" | "openai" | "anthropic";
+export type ProviderName = "ollama" | "bedrock" | "openai" | "anthropic" | "codex";
 
 export const PROVIDER_DEFAULTS: Record<ProviderName, { model: string; label: string; local: boolean }> = {
   ollama: { model: "qwen2.5-coder:7b", label: "Ollama — runs on your computer, free & private", local: true },
   bedrock: { model: "global.anthropic.claude-sonnet-5-5", label: "AWS Bedrock — uses your AWS account", local: false },
   openai: { model: "gpt-4o-mini", label: "OpenAI or any OpenAI-compatible server (LM Studio, vLLM, LiteLLM)", local: false },
   anthropic: { model: "claude-sonnet-5-5", label: "Anthropic Claude — needs an Anthropic API key", local: false },
+  codex: { model: CODEX_DEFAULT_MODEL, label: "Codex — uses the Codex app installed on this computer and its sign-in", local: false },
 };
 
 export const DEFAULT_MAX_TOKENS = 1024;
@@ -328,15 +331,58 @@ export function mapBedrockError(error: unknown, model: string, region: string): 
 
 // ─── OpenAI-compatible ──────────────────────────────────────────────────────
 
+/**
+ * The working base address for an OpenAI-compatible server: the address as
+ * given (tidied), or with /v1 added when that's where the server answers.
+ * Known services already have the right address.
+ */
+export async function resolveOpenAiBase(input: string, apiKey?: string): Promise<string> {
+  const base = normalizeBaseUrl(input);
+  if (knownService(base) || /\/v\d+[a-z0-9]*$/i.test(base)) return base;
+  const status = async (url: string) => {
+    try {
+      const res = await fetch(`${url}/models`, { headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {}, signal: AbortSignal.timeout(4000) });
+      return res.status;
+    } catch { return 0; }
+  };
+  if ((await status(base)) !== 404) return base;
+  const v1 = await status(`${base}/v1`);
+  return v1 && v1 !== 404 ? `${base}/v1` : base;
+}
+
 export class OpenAIProvider extends BaseProvider {
   readonly name = "openai";
   private apiKey: string;
   private baseUrl: string;
+  private keyEnv?: string;
+  private resolved = false;
 
   constructor(config: LLMConfig) {
     super(config, PROVIDER_DEFAULTS.openai.model);
-    this.baseUrl = (config.baseUrl || OPENAI_DEFAULT_BASE_URL).replace(/\/+$/, "");
-    this.apiKey = resolveApiKey(config, "OPENAI_API_KEY", "api.openai.com");
+    this.baseUrl = normalizeBaseUrl(config.baseUrl || OPENAI_DEFAULT_BASE_URL);
+    this.apiKey = resolveApiKey({ ...config, baseUrl: this.baseUrl }, "OPENAI_API_KEY", "api.openai.com");
+    if (!this.apiKey && config.baseUrl) {
+      // A known service's usual key variable, e.g. GEMINI_API_KEY — only ever sent to that service.
+      const found = serviceKeyFromEnv(this.baseUrl);
+      if (found) { this.apiKey = found.key; this.keyEnv = found.env; }
+    }
+  }
+
+  /** "Google Gemini", "OpenAI", or the server's host name — for messages. */
+  private get label(): string {
+    const service = knownService(this.baseUrl);
+    if (service) return service.name;
+    try { return new URL(this.baseUrl).host; } catch { return this.baseUrl; }
+  }
+
+  private async resolveBase(): Promise<void> {
+    if (this.resolved) return;
+    this.resolved = true;
+    this.baseUrl = await resolveOpenAiBase(this.baseUrl, this.apiKey);
+  }
+
+  protected async beforeInfer(): Promise<void> {
+    await this.resolveBase();
   }
 
   private get isOfficial(): boolean {
@@ -362,9 +408,9 @@ export class OpenAIProvider extends BaseProvider {
     const response = await fetch(`${this.baseUrl}/chat/completions`, {
       method: "POST",
       headers: this.headers(),
-      body: JSON.stringify({ model: this.model, messages, max_tokens: req.maxTokens, temperature: req.temperature }),
+      body: JSON.stringify({ model: cleanModelId(this.baseUrl, this.model), messages, max_tokens: req.maxTokens, temperature: req.temperature }),
     });
-    if (!response.ok) throw await httpError("OpenAI", response);
+    if (!response.ok) throw await httpError(this.label, response);
     const data = (await response.json()) as {
       choices?: Array<{ message?: { content?: string } }>;
       usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -380,6 +426,11 @@ export class OpenAIProvider extends BaseProvider {
     if (!this.canInfer()) {
       throw new Error("No OpenAI API key found. Set the OPENAI_API_KEY environment variable (or the variable named in apiKeyEnv) and retry.");
     }
+    const service = knownService(this.baseUrl);
+    if (service && !this.apiKey) {
+      throw new Error(`${service.name} needs an API key. Paste it here${service.env[0] ? `, or set ${service.env[0]} in your environment` : ""}. Get one at ${service.keyUrl}`);
+    }
+    await this.resolveBase();
     let response: Response;
     try {
       response = await fetch(`${this.baseUrl}/models`, { headers: this.headers() });
@@ -390,18 +441,22 @@ export class OpenAIProvider extends BaseProvider {
       }
       throw new Error(`Cannot reach the AI server at ${this.baseUrl}: ${msg}`);
     }
-    if (response.status === 401 || response.status === 403) {
-      throw new Error(`The API key was rejected by ${this.baseUrl}. Check that the key is correct and still active.`);
+    const body = response.ok ? "" : await response.text().catch(() => "");
+    const from = this.keyEnv ? ` (the key in ${this.keyEnv})` : "";
+    if (response.status === 401 || response.status === 403 || (response.status === 400 && /api[ _-]?key/i.test(body))) {
+      throw new Error(`${this.label} rejected the API key${from}. Check that the key is correct and still active.${service ? ` Keys: ${service.keyUrl}` : ""}`);
     }
     if (response.status === 404) {
-      throw new Error(`${this.baseUrl} doesn't look like an OpenAI-compatible server (no /models endpoint). Check the address — it usually ends in /v1.`);
+      throw new Error(service
+        ? `${service.name} didn't answer at ${this.baseUrl}. Its address is ${service.base}`
+        : `${this.baseUrl} doesn't look like an OpenAI-compatible server (no /models endpoint). Check the address — it usually ends in /v1.`);
     }
     if (!response.ok) {
-      throw new Error(`The AI server at ${this.baseUrl} returned an error (${response.status} ${response.statusText}).`);
+      throw new Error(`${this.label} returned an error (${response.status} ${response.statusText})${body ? `: ${body.replace(/\s+/g, " ").slice(0, 200)}` : "."}`);
     }
     const data = (await response.json().catch(() => ({}))) as { data?: Array<{ id?: string }> };
-    const ids = data.data?.map((m) => m.id ?? "").filter(Boolean) ?? [];
-    if (ids.length > 0 && !ids.includes(this.model)) {
+    const ids = data.data?.map((m) => cleanModelId(this.baseUrl, m.id ?? "")).filter(Boolean) ?? [];
+    if (ids.length > 0 && !ids.includes(cleanModelId(this.baseUrl, this.model))) {
       throw new Error(`Model "${this.model}" is not available on ${this.baseUrl}. Available models: ${ids.slice(0, 15).join(", ")}`);
     }
   }
@@ -531,6 +586,33 @@ export class OllamaProvider extends BaseProvider {
   }
 }
 
+// ─── Codex ──────────────────────────────────────────────────────────────────
+
+export class CodexProvider extends BaseProvider {
+  readonly name = "codex";
+  private binary: string | null;
+
+  constructor(config: LLMConfig) {
+    super(config, CODEX_DEFAULT_MODEL);
+    this.binary = findCodex();
+  }
+
+  protected async request(req: ProviderRequest): Promise<ProviderResponse> {
+    if (!this.binary) throw new Error(mapCodexError(new Error("ENOENT")));
+    return runCodex(this.binary, { model: this.model }, req.prompt, req.system);
+  }
+
+  async check(): Promise<void> {
+    try {
+      const res = await this.request({ prompt: "Reply with the single word: ok", maxTokens: 5, temperature: 0 });
+      if (!res.text.trim()) throw new Error("Codex gave an empty answer.");
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      throw new Error(msg.startsWith("Codex isn't installed") ? msg : mapCodexError(error));
+    }
+  }
+}
+
 // ─── Noop ───────────────────────────────────────────────────────────────────
 
 export class NoopLLMProvider implements LLMProvider {
@@ -555,6 +637,7 @@ export function createLLMProvider(config?: LLMConfig): LLMProvider {
     case "openai": return new OpenAIProvider(config);
     case "anthropic": return new AnthropicProvider(config);
     case "ollama": return new OllamaProvider(config);
+    case "codex": return new CodexProvider(config);
     case "none": return new NoopLLMProvider();
     default:
       throw new Error(`Unknown AI provider "${config.provider}". Valid providers: ${Object.keys(PROVIDER_DEFAULTS).join(", ")}`);

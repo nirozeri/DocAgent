@@ -473,7 +473,7 @@ async function outcomeOf(result: EngineResult, run: PreparedRun, progress: Progr
 function toLLM(raw: unknown): LLMConfig {
   const o = (raw ?? {}) as Record<string, unknown>;
   const provider = String(o["provider"] ?? "none");
-  if (!["ollama", "bedrock", "anthropic", "openai", "none"].includes(provider)) throw new UserError("Unknown AI choice.");
+  if (!["ollama", "bedrock", "anthropic", "openai", "codex", "none"].includes(provider)) throw new UserError("Unknown AI choice.");
   return {
     provider,
     model: String(o["model"] ?? ""),

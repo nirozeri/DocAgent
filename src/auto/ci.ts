@@ -90,6 +90,7 @@ function aiEnvNote(llm: CiOptions["llm"]): string {
     case "anthropic": return "ANTHROPIC_API_KEY as a secret";
     case "openai": return llm.baseUrl ? "the server must be reachable from CI (set OPENAI_API_KEY only if it needs one)" : "OPENAI_API_KEY as a secret";
     case "ollama": return "an Ollama server reachable from CI (set OLLAMA_HOST)";
+    case "codex": return "Codex installed and signed in on the CI machine (an API key or Bedrock is simpler in CI)";
     default: return "nothing — no AI is used";
   }
 }

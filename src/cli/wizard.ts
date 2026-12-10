@@ -1,20 +1,15 @@
-import path from "node:path";
 import chalk from "chalk";
 import type { InlineDocsMode, LLMConfig } from "../models/index.js";
 import { PROVIDER_DEFAULTS, type ProviderName } from "../llm/index.js";
 import { isRemoteRepo } from "../source/index.js";
 import { defaultOutputDir } from "../config/index.js";
-import { ALL_CI_TARGETS, availableTriggers, loadAutoConfig, type CiTarget } from "../auto/index.js";
 import type { UserSettings } from "../config/user-settings.js";
 import {
   RECOMMENDED_OLLAMA_MODEL, defaultRegion, detectAiOptions, downloadOllamaModel, listModels, pickDefaultAi, startOllama, testConnection,
   type AiOption, type ModelOption,
 } from "../app/ai.js";
-import { COMMENT_CHOICES, KEEP_CHOICES, keepChoiceFor, type KeepChoice, OUTPUT_CHOICES, choicesFor, formatsFor, normalizeSource, toInlineDocsMode, type OutputChoice, type PlanSummary } from "../app/session.js";
+import { COMMENT_CHOICES, OUTPUT_CHOICES, PRESETS, choicesFor, formatsFor, normalizeSource, presetFor, toInlineDocsMode, type OutputChoice, type PlanSummary } from "../app/session.js";
 import { Asker } from "./ask.js";
-import { assessProject, choicesFromPlan } from "../app/assess.js";
-import { printAssessment, printFixPlan } from "./assess-print.js";
-import { createFixPlan } from "../app/plan.js";
 
 export interface WizardAnswers {
   source: string;
@@ -23,19 +18,21 @@ export interface WizardAnswers {
   outputs: OutputChoice[];
   comments: InlineDocsMode;
   outputRoot: string;
-  /** Set up after the first run finishes. */
-  keep: KeepChoice;
-  ci: CiTarget[];
 }
 
 const API_KEY_ENV: Partial<Record<ProviderName, string>> = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY" };
+const CUSTOM = "\0custom";
 
-/** Five questions, each with a sensible default (press Enter). */
+/**
+ * Three questions, each with a sensible default (press Enter): which project,
+ * which AI, and what to create. Reviewing the current docs is `docagent review`;
+ * keeping the docs fresh is offered after the first run succeeds.
+ */
 export async function runWizard(ask: Asker, defaults: UserSettings): Promise<WizardAnswers> {
   console.log("");
   console.log(chalk.bold("  📄 DocAgent"));
   console.log(chalk.dim("     Turns your code into clear docs — for you, your team and your AI assistant."));
-  console.log(chalk.dim("     Five quick questions. Press Enter to accept the suggestion in (brackets).\n"));
+  console.log(chalk.dim("     Three quick questions. Press Enter to accept the suggestion in (brackets).\n"));
 
   // ── 1. Which project ─────────────────────────────────────────────────
   heading(1, "Which project should I document?");
@@ -46,97 +43,44 @@ export async function runWizard(ask: Asker, defaults: UserSettings): Promise<Wiz
     branch = (await ask.text("  Which branch? (Enter for the main one)")) || undefined;
   }
 
-  // ── Review what's there today, and plan the fix ──────────────────────
-  const reviewed = await reviewStep(ask, source, branch, defaults.llm as LLMConfig | undefined);
-  const planned = reviewed && "choices" in reviewed ? reviewed.choices : null;
+  // ── 2. Which AI ──────────────────────────────────────────────────────
+  heading(2, "Who should write the explanations?");
+  const llm = await chooseAI(ask, defaults.llm as LLMConfig | undefined);
 
-  // ── 2. Which AI (already chosen when a plan was written) ─────────────
-  let llm: LLMConfig | undefined;
-  if (reviewed) llm = reviewed.llm;
-  else {
-    heading(2, "Who should write the explanations?");
-    llm = await chooseAI(ask, defaults.llm as LLMConfig | undefined);
-  }
-
-  // ── 3. Which doc files ───────────────────────────────────────────────
-  heading(3, "Which doc files would you like?");
-  const current = planned?.outputs ?? choicesFor(defaults.formats);
-  const outputs = await ask.checklist<OutputChoice>(
+  // ── 3. What to create ────────────────────────────────────────────────
+  heading(3, "What would you like?");
+  const lastOutputs = choicesFor(defaults.formats);
+  const lastComments = toInlineDocsMode(defaults.inlineDocs);
+  const last = presetFor(lastOutputs, lastComments);
+  const picked = await ask.choose(
     "",
-    OUTPUT_CHOICES.map((c) => ({ label: c.title, value: c.id, checked: current.includes(c.id), hint: c.subtitle })),
-    "  Press Enter to continue, or type numbers to switch items on/off (e.g. 2 3)",
+    [...PRESETS.map((p) => ({ label: p.title, value: p.id as string, hint: p.id === "recommended" ? "recommended" : undefined })),
+      { label: "Customize…", value: CUSTOM, hint: "pick the files, code comments and where to save" }],
+    last === "custom" ? PRESETS.length : Math.max(0, PRESETS.findIndex((p) => p.id === last)),
+    { describe: (i) => chalk.dim(`        ${PRESETS[i]?.subtitle ?? "Markdown, a README draft, comments written straight into your files, another output folder…"}`) },
   );
-
-  console.log(chalk.dim("   Where should I save them? Each run gets its own folder inside, named by date, branch, commit and AI."));
-  const outputRoot = normalizeSource(await ask.text(" ", defaults.outputRoot ?? defaultOutputDir()));
-
-  // ── 4. Comments in the code ──────────────────────────────────────────
-  heading(4, "Should the docs also go into your code?");
-  const lastComments = planned?.comments ?? toInlineDocsMode(defaults.inlineDocs);
-  const comments = await ask.choose(
-    "",
-    COMMENT_CHOICES.map((c) => ({ label: c.title, value: c.id })),
-    Math.max(0, COMMENT_CHOICES.findIndex((c) => c.id === lastComments)),
-    { describe: (i) => chalk.dim(`        ${COMMENT_CHOICES[i]!.subtitle}`) },
-  );
-  // ── 5. Keep them up to date ──────────────────────────────────────────
-  let keep: KeepChoice = "manual";
-  let ci: CiTarget[] = [];
-  if (isRemoteRepo(source)) {
-    console.log(chalk.dim("\n   (Automatic updates need the project on this computer — for a repository link, set them up in its CI with `docagent ci init`.)"));
-  } else {
-    heading(5, "Keep the docs up to date?");
-    const repo = path.resolve(source);
-    const allowed = await availableTriggers(repo);
-    const current = keepChoiceFor((await loadAutoConfig(repo))?.triggers);
-    const choices = KEEP_CHOICES.filter((c) => !(allowed.commit && (c.id === "commit" || c.id === "both")));
-    if (allowed.commit) console.log(chalk.dim(`   ${allowed.commit} You can still update while you work.`));
-    const def = current !== "manual" ? current : allowed.commit ? "manual" : planned ? planned.keep : "commit";
-    keep = await ask.choose(
-      "",
-      choices.map((c) => ({ label: c.title, value: c.id })),
-      Math.max(0, choices.findIndex((c) => c.id === def)),
-      { describe: (i) => chalk.dim(`        ${choices[i]!.subtitle}`) },
-    );
-    const answer = await ask.text(`  Also update the docs in CI? Type any of: ${ALL_CI_TARGETS.join(", ")} or all ${chalk.dim("(Enter to skip)")}`);
-    const picked = answer.split(/[\s,]+/).filter(Boolean);
-    ci = (picked.includes("all") ? ALL_CI_TARGETS : picked.filter((t): t is CiTarget => (ALL_CI_TARGETS as string[]).includes(t)));
-  }
-  return { source, branch, llm, outputs: outputs.length ? outputs : ["assistant"], comments, outputRoot, keep, ci };
+  const outputRoot = defaults.outputRoot ?? defaultOutputDir();
+  const preset = PRESETS.find((p) => p.id === picked);
+  if (preset) return { source, branch, llm, outputs: preset.outputs, comments: preset.comments, outputRoot };
+  return { source, branch, llm, ...(await customize(ask, lastOutputs, lastComments, outputRoot)) };
 }
 
-/**
- * Before any configuration: show how the project is documented today, then (if
- * wanted) have the AI write a plan to fix it around DocAgent's fixed steps.
- * Following the plan pre-selects the answers to the next questions; the AI
- * picked for the plan is the one used for the docs.
- */
-async function reviewStep(ask: Asker, source: string, branch: string | undefined, lastLlm?: LLMConfig): Promise<{ choices: ReturnType<typeof choicesFromPlan>; llm?: LLMConfig } | { llm?: LLMConfig } | null> {
-  if (!(await ask.confirm("  Review the existing documentation first? (no AI, a few seconds)", true))) return null;
-  let a;
-  try {
-    a = await assessProject(source, { branch, onStatus: (m) => process.stdout.write(`\r\x1b[2K${chalk.dim(`   ${m}`)}`) });
-    process.stdout.write("\r\x1b[2K");
-  } catch (error) {
-    process.stdout.write("\r\x1b[2K");
-    console.log(chalk.yellow(`   Couldn't review the docs: ${error instanceof Error ? error.message : String(error)}`));
-    return null;
-  }
-  printAssessment(a, { plan: false });
-  console.log("");
-  if (!(await ask.confirm("  Create a plan to fix this? An AI writes it from this review.", true))) return null;
-
-  heading(2, "Who should write the plan and the docs?");
-  const llm = await chooseAI(ask, lastLlm);
-  process.stdout.write(chalk.dim(llm ? "   Writing the plan… " : "   Putting the plan together… "));
-  const plan = await createFixPlan(a, llm);
-  process.stdout.write("\r\x1b[2K");
-  printFixPlan(plan);
-  console.log(chalk.dim(`\n  A first full run takes up to ${a.aiRequests.toLocaleString()} AI requests; later runs only redo what changed.`));
-  const ours = plan.steps.filter((s) => s.who === "docagent");
-  console.log("");
-  if (!ours.length || !(await ask.confirm("  Follow this plan? DocAgent's steps become the suggested answers below.", true))) return { llm };
-  return { choices: choicesFromPlan(plan.steps, ours.map((s) => s.id)), llm };
+/** Everything the presets decide, one by one. */
+async function customize(ask: Asker, outputsNow: OutputChoice[], commentsNow: InlineDocsMode, rootNow: string): Promise<{ outputs: OutputChoice[]; comments: InlineDocsMode; outputRoot: string }> {
+  const outputs = await ask.checklist<OutputChoice>(
+    "  Which doc files?",
+    OUTPUT_CHOICES.map((c) => ({ label: c.title, value: c.id, checked: outputsNow.includes(c.id), hint: c.subtitle })),
+    "  Press Enter to continue, or type numbers to switch items on/off (e.g. 2 3)",
+  );
+  const comments = await ask.choose(
+    "  Should the docs also go into your code?",
+    COMMENT_CHOICES.map((c) => ({ label: c.title, value: c.id })),
+    Math.max(0, COMMENT_CHOICES.findIndex((c) => c.id === commentsNow)),
+    { describe: (i) => chalk.dim(`        ${COMMENT_CHOICES[i]!.subtitle}`) },
+  );
+  console.log(chalk.dim("   Where should I save them? Each run gets its own folder inside, named by date, branch, commit and AI."));
+  const outputRoot = normalizeSource(await ask.text(" ", rootNow));
+  return { outputs: outputs.length ? outputs : ["assistant"], comments, outputRoot };
 }
 
 /** "Ready to go" — the last screen before any AI request is made. */
@@ -289,13 +233,14 @@ async function connectionDetails(ask: Asker, option: AiOption, last?: LLMConfig)
   if (fields.includes("apiKey")) {
     const optional = option.id === "custom";
     const envName = API_KEY_ENV[provider];
-    if (envName && !optional) config.apiKeyEnv = envName;
+    // OPENAI_API_KEY is for OpenAI only — never sent to another service's address.
+    if (envName && !optional && !config.baseUrl) config.apiKeyEnv = envName;
     const key = await ask.text(optional
       ? `  API key ${chalk.dim("(press Enter if the server doesn't need one)")}:`
       : `  Paste your API key ${chalk.dim("(used for this run only — never saved)")}:`);
     if (key) config.apiKey = key;
     else if (!optional) return null;
-    if (key && envName && !optional) console.log(chalk.dim(`   Tip: to skip this next time, add  export ${envName}=…  to your shell profile.`));
+    if (key && envName && !optional && !config.baseUrl) console.log(chalk.dim(`   Tip: to skip this next time, add  export ${envName}=…  to your shell profile.`));
   } else if (API_KEY_ENV[provider] && !config.baseUrl) {
     config.apiKeyEnv = API_KEY_ENV[provider];
   }
@@ -329,7 +274,7 @@ async function pickModel(ask: Asker, models: ModelOption[], current?: string): P
 // ─── Formatting ──────────────────────────────────────────────────────────────
 
 function heading(n: number, text: string): void {
-  console.log(`\n${chalk.cyan(`  ${["①", "②", "③", "④", "⑤"][n - 1]}`)} ${chalk.bold(text)}`);
+  console.log(`\n${chalk.cyan(`  ${["①", "②", "③"][n - 1]}`)} ${chalk.bold(text)}`);
 }
 
 function row(label: string, value: string): void {

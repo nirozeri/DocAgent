@@ -128,8 +128,8 @@ export function registerAutoCommands(program: Command, llmFromFlags: (opts: Reco
       await watcher.close();
     });
 
-  aiFlags(program.command("assess")
-    .description("Review the existing documentation (no AI, nothing is written); add --plan to have an AI write a plan to fix it")
+  aiFlags(program.command("review").alias("assess")
+    .description("Check the existing documentation (no AI, nothing is written); add --plan to have an AI write a plan to fix it")
     .argument("[source]", "Folder path or git URL", ".")
     .option("-b, --branch <name>", "Branch to use for a git URL")
     .option("--plan", "Write a plan to fix the docs with an AI (default: the one used last time)")

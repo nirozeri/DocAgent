@@ -39,7 +39,7 @@ export interface CliOptions {
 }
 
 export interface LLMConfig {
-  /** "ollama" | "bedrock" | "openai" | "anthropic" */
+  /** "ollama" | "bedrock" | "openai" | "anthropic" | "codex" */
   provider: string;
   model: string;
   /** Prefer apiKeyEnv; a literal key is never written to disk by docagent. */
