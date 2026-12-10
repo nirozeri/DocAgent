@@ -10,6 +10,18 @@ functions & methods  →  classes  →  files  →  folders (modules)  →  the 
 
 and saves the result in standard formats: `AGENTS.md`, `llms.txt`, a JSON knowledge graph, Markdown/MkDocs, an HTML site — and optionally as native doc comments in your source code, either on a new git branch or written straight into your files.
 
+## Browser UI and CLI
+
+Use `docagent ui` to choose a project, pick an AI provider, and browse the generated docs. Run `docagent` for guided setup in the terminal, or pass options directly for scripts and CI.
+
+```bash
+docagent ./my-project --ai none --formats ai --yes
+```
+
+This CLI example generates `AGENTS.md` and `llms.txt` without model credentials.
+
+![DocAgent project dashboard with generated docs, run history, and automatic update controls](docs/screenshots/browser-results.png)
+
 ## Quick start
 
 ```bash
@@ -30,6 +42,8 @@ Both ask three things, each with a sensible default:
    - **Only for AI assistants** — `AGENTS.md` and `llms.txt`.
    - **Docs + comments in the code** — also a doc comment on every function and class, on a new git branch.
    - **Customize** — Markdown, a README draft, comments written straight into your files, another output folder.
+
+![DocAgent browser wizard with documentation presets and a run preview](docs/screenshots/browser-setup.png)
 
 Next to these choices DocAgent shows what it found: project size, which AI, **how long it will take** and where the docs go. It waits for you to press Start. While it runs you see each level being built, what the AI is working on and the time left. You can pause at any time (Ctrl+C in the terminal, or the Pause button); your progress is saved and the next run continues where it stopped. Your choices and the AI's measured speed are remembered for next time (API keys never are).
 
