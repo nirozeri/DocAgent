@@ -73,7 +73,9 @@ See the [output reference](docs/usage.md#what-you-get) for formats and file loca
 
 ![Documentation is built from functions and methods up through classes, files, folders, and the whole project](docs/documentation-pipeline.svg)
 
-Coding agents can start with the docs and open source files as needed, which can reduce the code they send as model context. When DocAgent runs again, it reuses documentation for unchanged code, reducing its own model calls.
+DocAgent parses source code into syntax trees to find functions, classes, and methods. It uses ts-morph for JavaScript and TypeScript and Tree-sitter for the other supported languages.
+
+With AI enabled, DocAgent summarizes the smallest pieces first, then uses those summaries to document files, folders, and the whole project. Later runs reuse docs for unchanged code, reducing model calls. Coding agents can start with the generated docs and open source files as needed, which can reduce the amount of code they send as model context.
 
 ## Guides and project links
 
