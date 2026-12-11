@@ -4,6 +4,15 @@ DocAgent turns a codebase into layered documentation for coding agents and peopl
 
 Hook DocAgent into your CI/CD pipeline to generate documentation automatically on every push to the branch you configure. Enable local Git hooks for updates after each commit, or use the browser UI or CLI to run DocAgent on demand.
 
+**Contents**
+
+- [Quick start](#quick-start)
+- [CI/CD automation](#automate-docs-in-cicd)
+- [AI model setup](#ai-model-setup)
+- [Outputs](#what-you-get)
+- [How it works](#how-it-works)
+- [Guides](#guides-and-project-links)
+
 ![DocAgent's browser dashboard shows generated docs, run history, and automation settings](docs/screenshots/browser-results.png)
 
 ## Quick start
@@ -38,6 +47,15 @@ docagent ci init --target github --ai none
 Set the `DOCAGENT_PACKAGE` Actions variable to a versioned DocAgent release tarball URL or a Git URL pinned to a tag or commit that the runner can access. Commit the generated `.github/workflows/docagent.yml`. On pushes to `main`, the workflow reuses cached docs where possible and uploads the latest output as the `docagent-docs` artifact.
 
 The [automation guide](docs/automation.md) covers provider credentials, other CI platforms, Git hooks, and local file watching.
+
+## AI model setup
+
+During setup in the browser or terminal, DocAgent lists the model providers it detects under **Ready to use**. Choose a provider and model, or pick **Set up another** to add one.
+
+- **Local open-source models.** Run a model such as Qwen2.5-Coder through Ollama, or connect to LM Studio, vLLM, or another OpenAI-compatible server on your machine. DocAgent can start Ollama and download a model during setup. For other servers, start the server and enter its address if it isn’t detected.
+- **Hosted frontier models.** Choose OpenAI or Anthropic and supply the provider’s API key, or use your AWS credentials for Amazon Bedrock. Pick a model available to your account.
+
+See [provider configuration](docs/configuration.md#providers) for credentials and CLI flags, and [CI/CD setup](docs/automation.md#github-actions) for workflow secrets.
 
 ## What you get
 
