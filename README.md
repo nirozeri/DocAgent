@@ -46,6 +46,8 @@ docagent ci init --target github --ai none
 
 Set the `DOCAGENT_PACKAGE` Actions variable to a versioned DocAgent release tarball URL or a Git URL pinned to a tag or commit that the runner can access. Commit the generated `.github/workflows/docagent.yml`. On pushes to `main`, the workflow reuses cached docs where possible and uploads the latest output as the `docagent-docs` artifact.
 
+See an [example `AGENTS.md`](docs/examples/sample-agents.md) that GitHub Actions generated from a three-file sample project without model credentials.
+
 The [automation guide](docs/automation.md) covers provider credentials, other CI platforms, Git hooks, and local file watching.
 
 ## AI model setup
