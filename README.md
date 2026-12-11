@@ -1,6 +1,8 @@
 # DocAgent
 
-DocAgent turns a codebase into layered documentation for coding agents and people, from individual functions to the whole project. Run it in your browser or from the CLI, then keep the docs current in CI/CD.
+DocAgent turns a codebase into layered documentation for coding agents and people, from individual functions to the whole project.
+
+Hook DocAgent into your CI/CD pipeline to generate documentation automatically on every push to the branch you configure. Enable local Git hooks for updates after each commit, or use the browser UI or CLI to run DocAgent on demand.
 
 ![DocAgent's browser dashboard shows generated docs, run history, and automation settings](docs/screenshots/browser-results.png)
 
