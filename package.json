@@ -30,18 +30,18 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "tsup --config config/tsup.config.ts",
     "dev": "tsx src/index.ts",
-    "test": "vitest run",
-    "test:watch": "vitest",
-    "test:integration": "vitest run tests/integration/mocked.test.ts",
-    "test:integration:real": "TEST_REAL_API=1 vitest run tests/integration/real-api.test.ts",
-    "test:all": "vitest run",
+    "test": "vitest run --config config/vitest.config.ts",
+    "test:watch": "vitest --config config/vitest.config.ts",
+    "test:integration": "vitest run --config config/vitest.config.ts tests/integration/mocked.test.ts",
+    "test:integration:real": "TEST_REAL_API=1 vitest run --config config/vitest.config.ts tests/integration/real-api.test.ts",
+    "test:all": "vitest run --config config/vitest.config.ts",
     "lint": "tsc --noEmit && tsc -p tsconfig.test.json",
     "prepare": "npm run build",
     "prepublishOnly": "npm run lint && npm test && npm run build",
     "test:install": "node tools/check-install.mjs",
-    "test:e2e": "vitest run --config vitest.e2e.config.ts"
+    "test:e2e": "vitest run --config config/vitest.e2e.config.ts"
   },
   "engines": {
     "node": ">=20"
